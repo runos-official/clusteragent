@@ -7,6 +7,138 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.4.0
+
+This release lets the cluster agent roll out with no gap. During an update the new agent pod starts beside the old one and takes the control connection before the old pod stops. Conductor uses a rolling update only between agents at v1.4.0 or newer. The first update from an older agent still replaces the pod in place, and every later update rolls.
+
+### Added
+
+- **The agent steps aside for a newer pod of its own Deployment.** When a newer pod holds the control connection, the older agent stops reconnecting, reports not Ready, skips certificate renewal and keeps its running builds until the drain. It reconnects when no newer pod has held the connection for one minute.
+- **A new `/readyz` endpoint on the `:8080` listener.** It reports Ready after the first answered heartbeat, while the agent is not displaced or draining and the HTTPS webhook accepts connections. `/health` is unchanged.
+- **A new `siblings` package reads the agent pods of the Deployment.**
+
+### Changed
+
+- **The startup build cleanup waits until no other agent pod runs** (at most 38 minutes), so the build pods of a draining agent are not removed as orphans.
+
+## v1.4.0-rc.2
+
+This hidden release candidate is cut from the release commit for final verification. It includes the same cluster agent code as v1.4.0-rc.1.
+
+## v1.4.0-rc.1
+
+This hidden release candidate lets the cluster agent roll out with no gap. Conductor uses a rolling update only for an agent at v1.4.0 or newer, so older agents keep the Recreate strategy.
+
+### Added
+
+- The agent steps aside when a newer pod of its own Deployment holds the connection. It stops reconnecting, reports not Ready, skips certificate renewal and keeps its running builds until the drain. It reconnects when no newer pod has held the connection for one minute.
+- A new `/readyz` endpoint on the `:8080` listener. It reports Ready after the first answered heartbeat, while the agent is not displaced or draining and the HTTPS webhook accepts connections. `/health` is unchanged.
+- A new `siblings` package reads the agent pods of the Deployment.
+
+### Changed
+
+- The startup build cleanup waits until no other agent pod runs (at most 38 minutes), so the build pods of a draining agent are not removed as orphans.
+
+## v1.3.0
+
+This release adds the cluster agent's part of scoped machine credentials. A deployment that starts with a scoped credential is bound to that credential's authority for its whole life, and the agent asks again before each later stage. It needs the Conductor and Nodeward releases of the same work.
+
+### Added
+- **A scoped upload carries its authority with it.** The agent stores the authority binding of a scoped upload, and enforces the upload's purpose and the expiry of the binding.
+- **The agent asks again before it keeps an archive.** Before it persists an uploaded archive, the agent rechecks that the scoped authority still holds. A credential that was revoked or narrowed after the upload started stops here.
+- **The agent asks again before each queued build stage.** A build that waits in the queue is rechecked when it starts, not only when it was accepted.
+- **The control connection reports which scoped deployment instructions the agent supports.**
+
+### Changed
+- **Each agent stream has one lifetime.** A recheck permit belongs to the stream that granted it. A permit from a stream that closed or was replaced is refused, so an upload cannot continue on authority from a connection that is gone.
+- **A refused upload records its failure before the token is claimed**, and a late refusal cannot overwrite the result of the upload that won.
+- **The Dockerfile target check and the extraction agree.** The check before the token claim and the later extraction use the same rules for path components, symlinks and entry order, so a build context is not refused at one step and accepted at the other.
+- **The agent confirms the exact scope and expiry it saved for a scoped upload**, and refuses unknown authorization classes and scoped instructions with missing bindings.
+- **A scoped deployment reports success after Kubernetes accepts the authorized image update.** Each retry obtains a fresh deployment permit.
+- **Scoped mutations use versioned instructions and a matching upload acknowledgement.** A stored scoped upload can only be consumed by an agent that understands its generation.
+
+### Fixed
+- **The agent verifies the Kubernetes app name against its canonical app ID and namespace** when an upload token is created and when it is consumed.
+
+### Security
+- **The agent builds with Go 1.26.11 instead of Go 1.26.10.** Go 1.26.11 fixes GO-2026-6859, a race in net/http that can crash an HTTP/1 server, which govulncheck reported as reachable from this code. The go.mod toolchain line and the build image (golang:1.26.11-alpine3.23, pinned by digest) move together.
+- **The public-repo secret gates recognise the Account API Key and Roid's OAuth client-secret shape.** `make leakcheck` and the release sensitivity scan flag both, alongside the personal access token shape.
+
+### Known limit
+- When the shared build configuration names one registry and its credentials name another, and both stay that way, the agent cannot tell. A build-image upload could then push to a registry that was not the one verified. This needs a change on the control plane and is tracked for a later release.
+
+## v1.3.0-rc.10
+
+This hidden release candidate is cut from the release commit for final verification. It includes the same cluster agent code as v1.3.0-rc.9.
+
+## v1.3.0-rc.9
+
+This hidden release candidate republishes the scoped upload validation from
+v1.3.0-rc.8 for integrated verification. It includes the same cluster agent code.
+
+## v1.3.0-rc.8
+
+This hidden release candidate makes scoped upload validation match Conductor's app identity.
+
+### Fixed
+
+- The agent verifies the Kubernetes app name against its canonical app ID and namespace at upload token creation and consumption.
+
+## v1.3.0-rc.7
+
+This hidden release candidate binds scoped deployments to the corrected agent generation.
+
+### Changed
+
+- Scoped mutations use versioned instructions and a matching upload acknowledgement.
+- Stored scoped uploads can only be consumed by an agent that understands their generation. Remint previously issued scoped uploads.
+
+## v1.3.0-rc.6
+
+This hidden release candidate corrects the order of scoped rollout checks.
+
+### Changed
+
+- Scoped deployments report success after Kubernetes accepts the authorized image update.
+- Each retry obtains a fresh deployment permit. The control connection advertises the corrected capability generation.
+
+## v1.3.0-rc.5
+
+This hidden release candidate prepares the cluster agent for scoped deployments.
+
+### Changed
+
+- The agent confirms the exact scope and expiry it saved for a scoped upload.
+- The active control connection reports which scoped deployment instructions it supports.
+- The agent refuses unknown authorization classes and scoped instructions with missing bindings.
+
+## v1.3.0-rc.4
+
+### Changed
+- No code change from v1.3.0-rc.2. This candidate exists because the release pipeline recorded the v1.3.0-rc.2 run as failed although its release workflow succeeded, and the pipeline does not reuse a version.
+
+## v1.3.0-rc.2
+
+### Security
+- **The public-repo secret gates now recognise the Account API Key and Roid's OAuth client-secret shape.** `make leakcheck` and the release sensitivity scan both flag `runos_key_<id>.<secret>` and `cs_<43-char-secret>`, alongside the existing `runos_pat_<id>.<secret>`. The `runos_pat_`/`runos_key_` pattern also widens to match the new canonical-UUID credential id, which the previous pattern could not cross.
+
+## v1.3.0-rc.1
+
+This hidden release candidate adds the cluster agent's part of scoped machine credentials. A deployment that starts with a scoped credential is now bound to that credential's authority for its whole life, and the agent asks again before each later stage. It needs the Conductor and Nodeward releases of the same work.
+
+### Added
+- **A scoped upload carries its authority with it.** The agent stores the authority binding of a scoped upload, and enforces the upload's purpose and the expiry of the binding.
+- **The agent asks again before it keeps an archive.** Before it persists an uploaded archive, the agent rechecks that the scoped authority still holds. A credential that was revoked or narrowed after the upload started stops here.
+- **The agent asks again before each queued build stage.** A build that waits in the queue is rechecked when it starts, not only when it was accepted.
+
+### Changed
+- **Each agent stream has one lifetime.** A recheck permit belongs to the stream that granted it. A permit from a stream that closed or was replaced is refused, so an upload cannot continue on authority from a connection that is gone.
+- **A refused upload records its failure before the token is claimed**, and a late refusal cannot overwrite the result of the upload that won.
+- **The Dockerfile target check and the extraction agree.** The check before the token claim and the later extraction use the same rules for path components, symlinks and entry order, so a build context is not refused at one step and accepted at the other.
+
+### Known limit
+- When the shared build configuration names one registry and its credentials name another, and both stay that way, the agent cannot tell. A build-image upload could then push to a registry that was not the one verified. This needs a change on the control plane and is tracked for a later release.
+
 ## v1.2.5
 
 No change to the agent's behaviour. This release carries the release tooling into the published history, so the prod record (main) matches dev. The same commit shipped as the hidden release candidate v1.2.5-rc.1.
