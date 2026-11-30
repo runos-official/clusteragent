@@ -3,7 +3,8 @@
 #
 # Every case runs the real script in a throwaway fixture: a small Go module, a
 # copy of the gate scripts, a detached HEAD, no local dev branch, an origin that
-# does not exist and a gh stub that records each call. No network and no GitHub.
+# does not exist and a gh stub that records each call. No GitHub. The fixture
+# module has no dependencies and runs with GOPROXY=off, so it downloads nothing.
 #
 # The fixture is not this repository on purpose. The code gates run
 # `go test ./...`, and in this repository that run would start this test again.
@@ -23,8 +24,14 @@ expect_out() { if grep -qF -- "$2" "$T/out"; then ok "$1"; else bad "$1: output 
 expect_no_out() { if grep -qF -- "$2" "$T/out"; then bad "$1: output has '$2'"; else ok "$1"; fi; }
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# The fixture is its own Go module and its own git repository. No setting of the
+# caller reaches it: no Go workspace, no go env file, no GOPATH mode, no git
+# directory and no git config (a global commit.gpgsign alone breaks every commit).
 # The fixture module has no dependencies, so the gates need no module download.
-export GOPROXY=off GOFLAGS=
+export GOWORK=off GOENV=off GO111MODULE=on GOPROXY=off GOFLAGS=
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # A gh stub first on PATH. The code-gates-only mode must never call gh.
 mkdir -p "$T/bin"

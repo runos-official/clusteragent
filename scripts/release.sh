@@ -10,7 +10,9 @@
 #
 # With --check and an empty or absent version, the script runs only the code
 # gates (step 2) on the current checkout. It skips every release check, needs no
-# gh and no network, and moves no branch. It checks no release.
+# gh, makes none of the release network calls (git fetch, ls-remote, gh) and
+# moves no branch. Go can still download a missing module or toolchain, so the
+# gates work offline only with a filled module cache. It checks no release.
 #
 # What it does, in order (any failure aborts before the tag is created):
 #   1. Preflight   - tools present, VERSION well-formed, tag not already taken,
@@ -143,8 +145,11 @@ run_code_gates() {
 # =============================================================================
 # The objective baseline runs the release check with no version, because there
 # is no release yet. This mode runs the code gates on the current checkout and
-# nothing else. It needs no gh and no network, runs no git fetch, checkout or
-# tag, and leaves HEAD where it is. It checks no release, and says so.
+# nothing else. It needs no gh, runs no git fetch, ls-remote, checkout or tag,
+# and leaves HEAD where it is. The script itself makes no network call, but go
+# build and go test can download a missing module or the toolchain that go.mod
+# names, so an empty module cache needs the network or GOPROXY. It checks no
+# release, and says so.
 if [[ "$CODE_GATES_ONLY" == "true" ]]; then
   for tool in git go python3; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
