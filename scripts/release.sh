@@ -5,7 +5,14 @@
 # Usage:
 #   scripts/release.sh v0.18.0          # full release
 #   scripts/release.sh v0.18.0 --check  # run every gate, stop before tag/push (no side effects)
+#   scripts/release.sh --check          # code gates only, on the current checkout
 #   make release RELEASE_VERSION=v0.18.0
+#
+# With --check and an empty or absent version, the script runs only the code
+# gates (step 2) on the current checkout. It skips every release check, needs no
+# gh, makes none of the release network calls (git fetch, ls-remote, gh) and
+# moves no branch. Go can still download a missing module or toolchain, so the
+# gates work offline only with a filled module cache. It checks no release.
 #
 # What it does, in order (any failure aborts before the tag is created):
 #   1. Preflight   - tools present, VERSION well-formed, tag not already taken,
@@ -59,12 +66,101 @@ CHECK_ONLY="false"
 [[ "${2:-}" == "--check" || "${1:-}" == "--check" ]] && CHECK_ONLY="true"
 [[ "$VERSION" == "--check" ]] && VERSION=""
 
-[[ -n "$VERSION" ]] || die "usage: scripts/release.sh vX.Y.Z [--check]"
-[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || \
-  die "VERSION must look like v0.18.0 (got '$VERSION')"
+USAGE="usage: scripts/release.sh vX.Y.Z [--check], or scripts/release.sh --check for the code gates only"
+
+# The mode is decided once, here. --check with an empty or absent version is the
+# code-gates-only mode. --check followed by a version is refused: an operator who
+# swaps the two arguments must not get a pass that checked no release.
+CODE_GATES_ONLY="false"
+[[ "${1:-}" == "--check" && -n "${2:-}" ]] && die "$USAGE"
+if [[ -z "$VERSION" ]]; then
+  [[ "$CHECK_ONLY" == "true" ]] || die "$USAGE"
+  CODE_GATES_ONLY="true"
+else
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || \
+    die "VERSION must look like v0.18.0 (got '$VERSION')"
+fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+
+# =============================================================================
+# The code gates. One copy, called by the release path (section 2) and by the
+# code-gates-only mode. Both gates below CANNOT be skipped in either mode.
+# =============================================================================
+run_code_gates() {
+  # ---- Leak gate: internal identifiers (PUBLIC repo) -----------------------
+  # The sensitivity scan in Preflight covers CREDENTIAL shapes in the payload
+  # diff. This gate covers the other half of the rule, INTERNAL IDENTIFIERS (lab
+  # machine names, account ids, IP address literals), and it reads the WHOLE
+  # TRACKED TREE, not the diff, because a public repo publishes the tree and not
+  # just the newest commits.
+  #
+  # The release path calls this after the checkout of the integration branch,
+  # not in Preflight: the tree scan has to read the branch being released, so
+  # running it earlier would scan whatever branch the operator happened to be
+  # standing on. The code-gates-only mode reads the current checkout.
+  #
+  # It is a ratchet, not a blanket ban: findings already recorded in
+  # scripts/leakcheck.baseline pass, anything NEW fails. That is deliberate. A
+  # blanket ban on a repo that already carries published violations would block
+  # every commit and get the gate switched off within a day.
+  #
+  # This gate CANNOT be skipped. The pre-commit hook in .githooks/ runs the same
+  # checker over the staged diff and CAN be skipped with --no-verify, which is why
+  # this one exists.
+  step "Leak gate (public repo, whole tree)"
+  command -v python3 >/dev/null 2>&1 || die "python3 is required for the leak gate"
+  local LEAK_OUTPUT SCAN_OUTPUT
+  if ! LEAK_OUTPUT="$(python3 "$REPO_ROOT/scripts/leakcheck.py" 2>&1)"; then
+    printf '%s\n' "$LEAK_OUTPUT" >&2
+    die "leak gate failed (public repo): remove the identifiers above before releasing. Do not hand-edit scripts/leakcheck.baseline."
+  fi
+  ok "$(printf '%s' "$LEAK_OUTPUT" | tail -1)"
+
+  # ---- Scannability gate: leakcheck must be able to READ every tracked file -
+  # The gate above only fully reads UTF-8 text. Up to checker 1.1.0 it SKIPPED
+  # anything else in silence. From 1.2.0 it recovers printable runs from the raw
+  # bytes, which is best effort and not a scan: measured on 1.2.0, a token in a
+  # UTF-32 file and a token broken up by NUL bytes both passed it with exit 0.
+  #
+  # So a tracked file leakcheck cannot read is a hole in the gate above, and this
+  # turns it into a hard failure. A file that has to stay unreadable is declared
+  # in ALLOWED in scripts/unscannable_check.py, with a reason, by somebody who
+  # has read it. This gate CANNOT be skipped either.
+  step "Scannability gate (leakcheck must be able to read every tracked file)"
+  if ! SCAN_OUTPUT="$(python3 "$REPO_ROOT/scripts/unscannable_check.py" 2>&1)"; then
+    printf '%s\n' "$SCAN_OUTPUT" >&2
+    die "scannability gate failed (public repo): leakcheck cannot read the files above, so it did not really scan them."
+  fi
+  ok "$(printf '%s' "$SCAN_OUTPUT" | tail -1)"
+
+  step "Build";  CGO_ENABLED=0 go build ./... || die "go build failed"; ok "go build"
+  step "Vet";    go vet ./...                  || die "go vet failed";   ok "go vet"
+  step "Test";   CGO_ENABLED=1 go test -race ./... || die "go test failed"; ok "go test"
+}
+
+# =============================================================================
+# Code-gates-only mode: --check with no version
+# =============================================================================
+# The objective baseline runs the release check with no version, because there
+# is no release yet. This mode runs the code gates on the current checkout and
+# nothing else. It needs no gh, runs no git fetch, ls-remote, checkout or tag,
+# and leaves HEAD where it is. The script itself makes no network call, but go
+# build and go test can download a missing module or the toolchain that go.mod
+# names, so an empty module cache needs the network or GOPROXY. It checks no
+# release, and says so.
+if [[ "$CODE_GATES_ONLY" == "true" ]]; then
+  for tool in git go python3; do
+    command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
+  done
+  git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+  step "Code gates only (--check with no version) on the current checkout $(git rev-parse --short HEAD)"
+  warn "skipped release checks: gh tool and sign-in, tag availability, CHANGELOG section, clean tree, branch sync, ancestry checks, payload sensitivity scan. No release was checked."
+  run_code_gates
+  printf "${GREEN}Code gates passed${NC} in code-gates-only mode. No release was checked; give a version to check a release.\n"
+  exit 0
+fi
 
 # =============================================================================
 # 1. Preflight
@@ -185,52 +281,7 @@ ok "no secret-shaped content in release payload"
 ORIGINAL_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git checkout --quiet "$INTEGRATION_BRANCH"
 
-# ---- Leak gate: internal identifiers (PUBLIC repo) -------------------------
-# The floor above covers CREDENTIAL shapes in the payload diff. This gate covers
-# the other half of the rule, INTERNAL IDENTIFIERS (lab machine names, account
-# ids, IP address literals), and it reads the WHOLE TRACKED TREE, not the diff,
-# because a public repo publishes the tree and not just the newest commits.
-#
-# It runs here, after the checkout, and not in Preflight: the tree scan has to
-# read the branch being released, so running it earlier would scan whatever
-# branch the operator happened to be standing on.
-#
-# It is a ratchet, not a blanket ban: findings already recorded in
-# scripts/leakcheck.baseline pass, anything NEW fails. That is deliberate. A
-# blanket ban on a repo that already carries published violations would block
-# every commit and get the gate switched off within a day.
-#
-# This gate CANNOT be skipped. The pre-commit hook in .githooks/ runs the same
-# checker over the staged diff and CAN be skipped with --no-verify, which is why
-# this one exists.
-step "Leak gate (public repo, whole tree)"
-command -v python3 >/dev/null 2>&1 || die "python3 is required for the leak gate"
-if ! LEAK_OUTPUT="$(python3 "$REPO_ROOT/scripts/leakcheck.py" 2>&1)"; then
-  printf '%s\n' "$LEAK_OUTPUT" >&2
-  die "leak gate failed (public repo): remove the identifiers above before releasing. Do not hand-edit scripts/leakcheck.baseline."
-fi
-ok "$(printf '%s' "$LEAK_OUTPUT" | tail -1)"
-
-# ---- Scannability gate: leakcheck must be able to READ every tracked file ---
-# The gate above only fully reads UTF-8 text. Up to checker 1.1.0 it SKIPPED
-# anything else in silence. From 1.2.0 it recovers printable runs from the raw
-# bytes, which is best effort and not a scan: measured on 1.2.0, a token in a
-# UTF-32 file and a token broken up by NUL bytes both passed it with exit 0.
-#
-# So a tracked file leakcheck cannot read is a hole in the gate above, and this
-# turns it into a hard failure. A file that has to stay unreadable is declared
-# in ALLOWED in scripts/unscannable_check.py, with a reason, by somebody who
-# has read it. This gate CANNOT be skipped either.
-step "Scannability gate (leakcheck must be able to read every tracked file)"
-if ! SCAN_OUTPUT="$(python3 "$REPO_ROOT/scripts/unscannable_check.py" 2>&1)"; then
-  printf '%s\n' "$SCAN_OUTPUT" >&2
-  die "scannability gate failed (public repo): leakcheck cannot read the files above, so it did not really scan them."
-fi
-ok "$(printf '%s' "$SCAN_OUTPUT" | tail -1)"
-
-step "Build";  CGO_ENABLED=0 go build ./... || die "go build failed"; ok "go build"
-step "Vet";    go vet ./...                  || die "go vet failed";   ok "go vet"
-step "Test";   CGO_ENABLED=1 go test -race ./... || die "go test failed"; ok "go test"
+run_code_gates
 
 if [[ "$CHECK_ONLY" == "true" ]]; then
   git checkout --quiet "$ORIGINAL_BRANCH"

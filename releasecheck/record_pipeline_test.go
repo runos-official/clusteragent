@@ -110,6 +110,7 @@ func TestRecordScript(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
+	recordScriptInputs(t)
 	out, err := exec.Command("bash", filepath.Join("..", "scripts", "record-release-test.sh")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("record-release-test.sh failed: %v\n%s", err, out)
