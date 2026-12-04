@@ -7,6 +7,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.4.1-rc.1
+
+### Changed
+
+- `scripts/release.sh --check` with no version runs the leak and scannability
+  checks, build, vet, and race tests on the current checkout. Pass a version
+  with `--check` to run the release preflight and the same code checks.
+
 ## v1.4.0
 
 This release lets the cluster agent roll out with no gap. During an update the new agent pod starts beside the old one and takes the control connection before the old pod stops. Conductor uses a rolling update only between agents at v1.4.0 or newer. The first update from an older agent still replaces the pod in place, and every later update rolls.

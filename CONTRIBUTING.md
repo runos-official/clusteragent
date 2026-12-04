@@ -136,6 +136,10 @@ you release.
 2. Run `make release RELEASE_VERSION=vX.Y.Z` (add `CHECK=1` for a no-side-effect
    dry run that stops before any tag/push).
 
+`scripts/release.sh --check` with no version runs only the code gates (leak
+gate, scannability gate, build, vet and race tests) on the current checkout. It
+skips every release check, so it checks no release.
+
 Two branches record what shipped, and the script moves them only after the
 release is verified, by fast-forward only. `deployed` holds the last commit that
 was tagged, a candidate or a final. `main` is the prod record: a final
