@@ -15,6 +15,10 @@ as the GitHub release notes, so every released version needs a section here.
   checks, build, vet, and race tests on the current checkout. Pass a version
   with `--check` to run the release preflight and the same code checks.
 
+## v1.4.1-rc.2
+
+This hidden release candidate is cut from the release commit for final verification. It includes the same cluster agent code as v1.4.1.
+
 ## v1.4.0
 
 This release lets the cluster agent roll out with no gap. During an update the new agent pod starts beside the old one and takes the control connection before the old pod stops. Conductor uses a rolling update only between agents at v1.4.0 or newer. The first update from an older agent still replaces the pod in place, and every later update rolls.
