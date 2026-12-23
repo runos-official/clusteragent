@@ -14,10 +14,11 @@
 #   scripts/record-release.sh check   <version> <env> <integration-branch> <record-branch>
 #   scripts/record-release.sh advance <version> <env> <integration-branch> <record-branch>
 #
-#   <env>            dev or prod: the env of the Foreman target.
+#   <env>            dev, prod or a QA environment (qa-<number>): the env of the Foreman target.
 #   <record-branch>  the deployed_branch of the Foreman target. A prod target holds the
 #                    prod record (main). A dev target holds `deployed`, or the branch
-#                    that Foreman scopes to one objective for a candidate.
+#                    that Foreman scopes to one objective for a candidate. A QA target
+#                    holds `deployed-<env>`, so it never moves the record of dev.
 #
 # `check` runs BEFORE the tag. It refuses a record that does not fit the env, a final
 # that is not cut from the commit a candidate shipped, and a final whose commit could
@@ -68,14 +69,17 @@ advance_ff() {
 }
 
 usage() {
-  echo "usage: $0 check|advance <version> <dev|prod> <integration-branch> <record-branch>" >&2
+  echo "usage: $0 check|advance <version> <dev|prod|qa-N> <integration-branch> <record-branch>" >&2
   exit 2
 }
 
 [ $# -eq 5 ] || usage
 CMD="$1"; VERSION="$2"; ENV="$3"; INTEGRATION="$4"; RECORD="$5"
 printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || die "version $VERSION must look like v1.2.3 or v1.2.3-rc.1"
-case "$ENV" in dev | prod) ;; *) die "unknown target env: $ENV" ;; esac
+# The pattern of a QA name is the one of scripts/deploy/qa-env.sh in the app repositories.
+QA="false"
+if [[ "$ENV" =~ ^qa-[1-9][0-9]*$ ]]; then QA="true"; fi
+case "$ENV" in dev | prod) ;; *) [ "$QA" = "true" ] || die "unknown target env: $ENV" ;; esac
 case "$RECORD" in *'{'* | *'}'* | *' '* | '') die "the record branch '$RECORD' is not a branch name; a Foreman placeholder did not resolve" ;; esac
 
 FINAL="true"
@@ -86,6 +90,12 @@ if [ "$FINAL" = "true" ] && [ "$ENV" = "prod" ]; then
   [ "$RECORD" = "$PROD_RECORD" ] || die "a final on a prod target records on $PROD_RECORD, but this target holds deployed_branch $RECORD. Set the target's deployed_branch to $PROD_RECORD."
 else
   [ "$RECORD" != "$PROD_RECORD" ] || die "$VERSION on a $ENV target must not record on $PROD_RECORD: only a final on a prod target moves it."
+fi
+# A QA records on its own branch, or on the one that Foreman scopes to an objective there.
+if [ "$QA" = "true" ]; then
+  [[ "$RECORD" =~ ^deployed-$ENV(-rc/obj-[0-9]+)?$ ]] || die "a $ENV target records on deployed-$ENV, but this target holds deployed_branch $RECORD. Set the target's deployed_branch to deployed-$ENV."
+else
+  case "$RECORD" in deployed-qa-*) die "$RECORD is the record of a QA environment, and this is a $ENV target" ;; esac
 fi
 
 cmd_check() {
@@ -131,7 +141,8 @@ cmd_advance() {
   git fetch --quiet --tags origin
   commit="$(git rev-parse -q --verify "refs/tags/$VERSION^{commit}")" || die "tag $VERSION does not exist; the record follows the tag"
 
-  if [ "$FINAL" = "false" ] || [ "$ENV" = "dev" ]; then
+  # Asks for prod by name: any other environment must never reach the part that moves main.
+  if [ "$FINAL" = "false" ] || [ "$ENV" != "prod" ]; then
     advance_ff "$RECORD" "$commit"
     return 0
   fi

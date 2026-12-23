@@ -145,6 +145,8 @@ release is verified, by fast-forward only. `deployed` holds the last commit that
 was tagged, a candidate or a final. `main` is the prod record: a final
 fast-forwards it to the commit its tag names, and a candidate never moves it. A
 final is refused before the tag when `main` is not an ancestor of `dev`.
+A release on a QA environment (`qa-1`) records on `deployed-qa-1` and moves neither
+`deployed` nor `main`.
 [`scripts/record-release.sh`](scripts/record-release.sh) holds the rule and
 `scripts/record-release-test.sh` tests it against a local bare repository (the
 `releasecheck` Go tests run it).

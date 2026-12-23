@@ -129,5 +129,34 @@ fixture k
 ( cd "$T/k/work" && git fetch -q --tags origin && git tag v1.0.1-rc.1 "$C2" )
 expect_fail "advance: a record ahead of the tag commit is not rewound" run_in k advance v1.0.1-rc.1 dev dev deployed
 
+# 11. A QA environment (qa-<number>) follows the dev rules on its own record.
+fixture l
+expect_ok   "check: a candidate on a QA record passes" run_in l check v1.0.0-rc.1 qa-1 dev deployed-qa-1
+expect_ok   "check: a QA candidate of one objective passes" run_in l check v1.0.0-rc.1 qa-1 dev deployed-qa-1-rc/obj-7
+for name in qa qa- qa-0 qa-01 qa-1a qa-x QA-1 xqa-1 "qa-1 " "qa-1
+prod" production ""; do
+  expect_fail "check: the environment '$name' is refused" run_in l check v1.0.0-rc.1 "$name" dev deployed-qa-1
+done
+for record in main deployed deployed-qa-2 deployed-qa-10 deployed/qa-1 deployed-qa-1-rc/obj-x; do
+  expect_fail "check: qa-1 may not record on $record" run_in l check v1.0.0-rc.1 qa-1 dev "$record"
+  expect_fail "advance: qa-1 may not record on $record" run_in l advance v1.0.0-rc.1 qa-1 dev "$record"
+done
+expect_fail "check: a dev target may not record on a QA record" run_in l check v1.0.0-rc.1 dev dev deployed-qa-1
+expect_eq "advance: the refused QA records left main alone" "$(origin_sha l main)" "$C1"
+expect_ok "advance: a QA candidate records on its own record" run_in l advance v1.0.0-rc.1 qa-1 dev deployed-qa-1
+expect_eq "advance: the QA record is at the tag commit" "$(origin_sha l deployed-qa-1)" "$C2"
+
+# 12. A final on a QA never moves main or the dev record. Only prod does that.
+fixture m
+( cd "$T/m/seed" && echo three >f && git commit -q -am c3 && git push -q origin dev && git tag v1.0.0-rc.2 && git push -q origin v1.0.0-rc.2 dev:refs/heads/deployed-qa-1 )
+C3="$(git -C "$T/m/seed" rev-parse dev)"
+expect_ok "check: a QA final cut from its own candidate passes" run_in m check v1.0.0 qa-1 dev deployed-qa-1
+( cd "$T/m/work" && git fetch -q --tags origin && git tag v1.0.0 "$C3" )
+run_in m advance v1.0.0 qa-1 dev deployed-qa-1 >"$T/out" 2>"$T/err"; rc=$?
+expect_eq "advance: a QA final succeeds" "$rc" "0"
+expect_eq "advance: a QA final leaves main alone" "$(origin_sha m main)" "$C1"
+expect_eq "advance: a QA final leaves the dev record alone" "$(origin_sha m deployed)" "$C2"
+expect_eq "advance: a QA final prints no main fact" "$(fact main_before)" ""
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
