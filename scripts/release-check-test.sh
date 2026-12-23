@@ -109,6 +109,35 @@ if [ "$(rc)" != "0" ]; then ok "failing test: exits non-zero"; else bad "failing
 expect_out "failing test: the output names the failing test" "TestInjectedFailure"
 expect_out "failing test: the output holds the failure message" "injected failure"
 
+# 5b. Tests that need PostgreSQL skip without one, and a skip is green. So the gate
+# starts a server, or uses the one of the caller, and is red when it has neither.
+fixture e
+printf 'package hello\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestStore(t *testing.T) {\n\tif os.Getenv("CLUSTERAGENT_TEST_POSTGRES_DSN") == "" {\n\t\tt.Skip("no database")\n\t}\n}\n' >"$T/e/hello/store_test.go"
+git -C "$T/e" add hello/store_test.go
+cat >"$T/bin/docker" <<STUB
+#!/usr/bin/env bash
+echo "docker \$*" >>"$T/docker-calls"
+case "\$1" in run) [ -z "\${DOCKER_DOWN:-}" ] ;; port) echo 127.0.0.1:54321 ;; esac
+STUB
+chmod +x "$T/bin/docker"
+unset CLUSTERAGENT_TEST_POSTGRES_DSN
+export DOCKER_DOWN=1
+run e "" --check
+if [ "$(rc)" != "0" ]; then ok "no database: exits non-zero"; else bad "no database: exited 0"; fi
+expect_out "no database: says that the tests would skip" "the tests of the store would skip"
+unset DOCKER_DOWN
+run e "" --check
+expect_eq "a database in docker: exits 0" "$(rc)" "0"
+expect_eq "a database in docker: it is removed" "$(grep -c '^docker rm -f -v clusteragent-gate-' "$T/docker-calls")" "1"
+rm "$T/docker-calls"
+CLUSTERAGENT_TEST_POSTGRES_DSN=postgres://u:p@127.0.0.1:5432/runos_test run e "" --check
+expect_eq "a database of the caller: exits 0" "$(rc)" "0"
+expect_eq "a database of the caller: no container" "$(cat "$T/docker-calls" 2>/dev/null)" ""
+for dsn in postgres://u:p@db.example.invalid:5432/runos_test postgres://u:p@127.0.0.1:5432/runos "host=127.0.0.1 dbname=runos_test"; do
+  CLUSTERAGENT_TEST_POSTGRES_DSN="$dsn" run e "" --check
+  if [ "$(rc)" != "0" ]; then ok "refuses the address $dsn"; else bad "accepts the address $dsn"; fi
+done
+
 # 6. A new credential-shaped line fails at the leak gate. The mode does not skip it.
 fixture c
 # Built from two halves so that this file itself holds no credential shape.
