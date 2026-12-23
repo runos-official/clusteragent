@@ -2,6 +2,7 @@ package instructions
 
 import (
 	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 
@@ -346,5 +347,38 @@ func TestCreateCLIDeployToken_ScopedPurposeAndExpiry(t *testing.T) {
 				t.Fatalf("response expiry=%s want=%s", decoded.ExpiresAt, binding.ExpiresAt)
 			}
 		})
+	}
+}
+
+// A scoped request without its durable job id gets the reason, not the general
+// "Failed to store token" (FCR 2642).
+func TestCreateCLIDeployToken_NamesAMissingDurableJobID(t *testing.T) {
+	original := createScopedUploadToken
+	t.Cleanup(func() { createScopedUploadToken = original })
+	createScopedUploadToken = func(string, string, string, string, []datastore.BuildArg, time.Time, datastore.UploadAuthorityBinding, string) error {
+		t.Error("a request without a durable job id reached the store")
+		return errors.New("invalid durable job id")
+	}
+	binding := instructionBinding()
+	payload, err := commons.JsonB64Encode(CreateCLIDeployTokenRequest{
+		OSID:                        "app-" + binding.AppID,
+		CliUploadID:                 binding.UploadID,
+		ExpirySeconds:               300,
+		AuthorizationClassification: datastore.AuthorizationScoped,
+		AuthorizationBinding:        &binding,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, response, err := CreateCLIDeployToken(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CreateCLIDeployTokenResponse
+	if err := commons.JsonB64Decode(response, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if want := "scoped authorization requires durableJobId"; decoded.Success || decoded.Message != want {
+		t.Fatalf("success = %v, message = %q, want the refusal %q", decoded.Success, decoded.Message, want)
 	}
 }

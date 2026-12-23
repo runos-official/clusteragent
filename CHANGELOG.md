@@ -19,6 +19,8 @@ as the GitHub release notes, so every released version needs a section here.
 - The read-only role of the assistant no longer has `nodes/proxy`, which
   reached every read endpoint of each kubelet. Node metrics and stats stay. The
   agent updates the role of an existing cluster by itself.
+- A scoped upload token request without `durableJobId` is refused with that
+  reason instead of "Failed to store token".
 
 ## v1.4.1
 
