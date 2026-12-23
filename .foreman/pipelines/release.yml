@@ -84,7 +84,9 @@ steps:
     run: |
       nwo="$(gh api repos/{owner}/{repo} --jq .full_name)"
       ref="oci://ghcr.io/runos-official/clusteragent:$(echo "${{ version }}" | sed "s/^v//")"
-      if gh attestation verify "$ref" --repo "$nwo" >/dev/null 2>&1; then
+      # gh 2.61.0 to 2.66.1 can end with exit 0 without a check (CVE-2025-25204), so look for a result.
+      found="$(gh attestation verify "$ref" --repo "$nwo" --format json 2>/dev/null || true)"
+      if [ "${found#*\"verificationResult\"}" != "$found" ]; then
         echo "image attestation verified for $ref"
       else
         echo "WARN: could not verify the image attestation automatically; verify by hand with: gh attestation verify $ref --repo $nwo"
