@@ -19,6 +19,11 @@ expect_err() { if grep -q "$2" "$T/err"; then ok "$1"; else bad "$1: stderr was:
 expect_fail() { local name="$1"; shift; if "$@" >"$T/out" 2>"$T/err"; then bad "$name: expected a refusal, got exit 0"; else ok "$name"; fi; }
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# No git setting of the caller reaches the fixtures (as in release-check-test.sh):
+# a global commit.gpgsign alone breaks every commit.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # fixture <name>: a bare origin with main at c1, dev at c2, deployed at c2, tag v1.0.0-rc.1 at c2,
 # and a working clone at $T/<name>/work. Echoes nothing; sets C1 and C2.
