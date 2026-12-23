@@ -22,6 +22,7 @@ import (
 	"github.com/runos-official/clusteragent/datastore"
 	"github.com/runos-official/clusteragent/dns01"
 	"github.com/runos-official/clusteragent/drain"
+	"github.com/runos-official/clusteragent/logsafe"
 	"github.com/runos-official/clusteragent/siblings"
 	"github.com/runos-official/clusteragent/sqlwrapper"
 	"github.com/runos-official/clusteragent/version"
@@ -29,6 +30,7 @@ import (
 )
 
 func main() {
+	log.SetOutput(logsafe.Writer(os.Stderr))
 	log.Printf("Starting the RunOS Cluster Agent v%s", version.Version)
 
 	// Initialize datastore

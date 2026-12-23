@@ -24,6 +24,12 @@ missing). `## Unreleased` is not a section that the release can cut.
   role of an existing cluster when it starts.
 - A scoped upload token request without `durableJobId` is refused with that
   reason instead of "Failed to store token".
+- The pod log records names, codes and sizes, and no content. A build is logged
+  with the names of its build arguments and the size of its output; the output
+  stays in the build log of the job, which also shows build arguments by name
+  only. A database statement is logged without its values, a database error with
+  its code, a refused write with its reason, and a URL without its user and query.
+  The replies to the control plane are unchanged.
 
 ## v1.4.1
 

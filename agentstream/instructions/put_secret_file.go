@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -104,7 +105,7 @@ func PutSecretFile(jsonB64 string) (string, string, error) {
 	actualHashString := hex.EncodeToString(actualHash[:])
 
 	if actualHashString != req.ExpectedSHA256 {
-		log.Printf("SHA256 mismatch. Expected: %s, Actual: %s", req.ExpectedSHA256, actualHashString)
+		log.Printf("SHA256 mismatch for %s/%s (%d bytes)", req.Namespace, req.SecretName, len(decodedContents))
 		response := putSecretFileResponse{
 			Success:   false,
 			SizeBytes: len(decodedContents),
@@ -169,7 +170,7 @@ func PutSecretFile(jsonB64 string) (string, string, error) {
 		if secretAlreadyExists(err) {
 			_, err = clientset.CoreV1().Secrets(req.Namespace).Update(ctx, secret, metav1.UpdateOptions{})
 			if err != nil {
-				log.Printf("Error updating secret: %v", err)
+				log.Printf("Error updating secret %s/%s: %s", req.Namespace, req.SecretName, logsafe.APIError(err))
 				response := putSecretFileResponse{
 					Success: false,
 					Message: fmt.Sprintf("Failed to update secret: %v", err),
@@ -179,7 +180,7 @@ func PutSecretFile(jsonB64 string) (string, string, error) {
 			}
 			log.Printf("Successfully updated secret: %s/%s", req.Namespace, req.SecretName)
 		} else {
-			log.Printf("Error creating secret: %v", err)
+			log.Printf("Error creating secret %s/%s: %s", req.Namespace, req.SecretName, logsafe.APIError(err))
 			response := putSecretFileResponse{
 				Success: false,
 				Message: fmt.Sprintf("Failed to create secret: %v", err),

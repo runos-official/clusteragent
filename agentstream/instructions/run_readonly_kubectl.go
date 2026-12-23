@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 
 	corev1 "k8s.io/api/core/v1"
 	k8s "k8s.io/client-go/kubernetes"
@@ -96,7 +97,7 @@ func RunReadonlyKubectl(jsonB64 string) (string, string, error) {
 	stdout, stderr, exitCode, err := execInReaderPod(execCtx, config, clientset, req.Args)
 	if err != nil {
 		// Transport / exec-setup failure (not a kubectl non-zero exit).
-		log.Printf("RUN_READONLY_KUBECTL: exec error: %v", err)
+		log.Printf("RUN_READONLY_KUBECTL: exec error: %s", logsafe.Error(err))
 		return replyReadonlyKubectl(replyType, RunReadonlyKubectlResponse{
 			Success: false, Stdout: stdout, Stderr: stderr, ExitCode: exitCode,
 			Message: fmt.Sprintf("exec failed: %v", err),

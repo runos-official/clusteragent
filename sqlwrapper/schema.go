@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"time"
+
+	"github.com/runos-official/clusteragent/logsafe"
 )
 
 // schemaQueryTimeout bounds each schema-introspection query so a slow or
@@ -74,12 +76,12 @@ func fetchPostgresSchema(params ConnectionParams) ([]SchemaDatabase, error) {
 		dbParams.DatabaseName = dbName
 		conn, err := GetConnection(dbParams)
 		if err != nil {
-			log.Printf("sqlwrapper: skipping database %s: %v", dbName, err)
+			log.Printf("sqlwrapper: skipping database %s: %s", dbName, logsafe.Error(err))
 			continue
 		}
 		tables, err := fetchPostgresTables(conn)
 		if err != nil {
-			log.Printf("sqlwrapper: skipping database %s: %v", dbName, err)
+			log.Printf("sqlwrapper: skipping database %s: %s", dbName, logsafe.Error(err))
 			continue
 		}
 		databases = append(databases, SchemaDatabase{Name: dbName, Tables: tables})
@@ -181,7 +183,7 @@ func fetchMySQLSchema(params ConnectionParams) ([]SchemaDatabase, error) {
 	for _, dbName := range dbNames {
 		tables, err := fetchMySQLTables(db, dbName)
 		if err != nil {
-			log.Printf("sqlwrapper: skipping database %s: %v", dbName, err)
+			log.Printf("sqlwrapper: skipping database %s: %s", dbName, logsafe.Error(err))
 			continue
 		}
 		databases = append(databases, SchemaDatabase{Name: dbName, Tables: tables})

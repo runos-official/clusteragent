@@ -13,6 +13,7 @@ import (
 	"github.com/runos-official/clusteragent/agentstream/instructions"
 	"github.com/runos-official/clusteragent/agentstream/l2sec"
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -621,6 +622,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 		handler, exists = streamingHandler(instruction)
 	}
 	if !exists {
+		log.Printf("No handler found for message type: %s", instruction.Type)
 		respondWithErr(fmt.Sprintf("No handler found for message type: %s", instruction.Type), tagID)
 		return
 	}
@@ -630,7 +632,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 	duration := time.Since(start).Milliseconds()
 
 	if err != nil {
-		log.Printf("Error processing %s in %dms: %v", instruction.Type, duration, err)
+		log.Printf("Error processing %s in %dms: %s", instruction.Type, duration, logsafe.Error(err))
 		respondWithErr(fmt.Sprintf("Error processing %s: %v", instruction.Type, err), tagID)
 		return
 	}
@@ -644,7 +646,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 }
 
 func respondWithErr(errMsg string, tagID uuid.UUID) {
-	log.Printf("Responding with error: %s on tag %s", errMsg, tagID)
+	log.Printf("Responding with an error of %d bytes on tag %s", len(errMsg), tagID)
 	type errorResponse struct {
 		ErrMsg string `json:"errMsg"`
 	}

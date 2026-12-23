@@ -11,6 +11,7 @@ import (
 
 	"github.com/runos-official/clusteragent/commons"
 	"github.com/runos-official/clusteragent/datastore"
+	"github.com/runos-official/clusteragent/logsafe"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -138,7 +139,7 @@ func RunOneShotJob(jsonB64 string) (string, string, error) {
 
 	ctx := context.Background()
 	if _, err := clientset.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
-		log.Printf("RUN_ONESHOT_JOB: create job %s/%s: %v", namespace, jobName, err)
+		log.Printf("RUN_ONESHOT_JOB: create job %s/%s: %s", namespace, jobName, logsafe.APIError(err))
 		return replyOneShot(replyType, RunOneShotJobResponse{
 			Success: false,
 			Message: fmt.Sprintf("failed to create job: %v", err),

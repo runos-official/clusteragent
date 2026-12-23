@@ -101,9 +101,7 @@ func provisionAsAdmin(cfg dbConfig, appPassword string) error {
 // openAdmin opens a short-lived GORM connection for administrative DDL. It does
 // not apply the table-prefix naming strategy (no models are migrated here).
 func openAdmin(dsn string) (*gorm.DB, error) {
-	return gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Warn),
-	})
+	return gorm.Open(postgres.Open(dsn), adminGormConfig())
 }
 
 func closeGorm(g *gorm.DB) {
@@ -127,4 +125,9 @@ func quoteIdent(ident string) string {
 // is never naively concatenated.
 func quoteLiteral(literal string) string {
 	return `'` + strings.ReplaceAll(literal, `'`, `''`) + `'`
+}
+
+// adminGormConfig logs no statement. Every caller returns its error.
+func adminGormConfig() *gorm.Config {
+	return &gorm.Config{Logger: logger.Discard}
 }
