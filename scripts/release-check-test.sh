@@ -126,14 +126,18 @@ run e "" --check
 if [ "$(rc)" != "0" ]; then ok "no database: exits non-zero"; else bad "no database: exited 0"; fi
 expect_out "no database: says that the tests would skip" "the tests of the store would skip"
 unset DOCKER_DOWN
+rm -f "$T/docker-calls"
 run e "" --check
 expect_eq "a database in docker: exits 0" "$(rc)" "0"
-expect_eq "a database in docker: it is removed" "$(grep -c '^docker rm -f -v clusteragent-gate-' "$T/docker-calls")" "1"
+STARTED="$(sed -n 's/^docker run .*--name \(clusteragent-gate-[0-9-]*\) .*/\1/p' "$T/docker-calls")"
+expect_eq "a database in docker: one is started" "$(printf '%s\n' "$STARTED" | grep -c .)" "1"
+expect_eq "a database in docker: the same one is removed" "$(sed -n 's/^docker rm -f -v //p' "$T/docker-calls")" "$STARTED"
 rm "$T/docker-calls"
 CLUSTERAGENT_TEST_POSTGRES_DSN=postgres://u:p@127.0.0.1:5432/runos_test run e "" --check
 expect_eq "a database of the caller: exits 0" "$(rc)" "0"
 expect_eq "a database of the caller: no container" "$(cat "$T/docker-calls" 2>/dev/null)" ""
-for dsn in postgres://u:p@db.example.invalid:5432/runos_test postgres://u:p@127.0.0.1:5432/runos "host=127.0.0.1 dbname=runos_test"; do
+for dsn in postgres://u:p@db.example.invalid:5432/runos_test postgres://u:p@127.0.0.1:5432/runos "host=127.0.0.1 dbname=runos_test" \
+  'postgres://u:p?host=db.example.invalid&x=@127.0.0.1:5432/a_test'; do
   CLUSTERAGENT_TEST_POSTGRES_DSN="$dsn" run e "" --check
   if [ "$(rc)" != "0" ]; then ok "refuses the address $dsn"; else bad "accepts the address $dsn"; fi
 done

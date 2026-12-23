@@ -91,15 +91,20 @@ cd "$REPO_ROOT"
 # takes the one of the caller, and stops the gate when there is neither. The tests
 # drop tables, so only a database on this machine whose name ends in _test counts.
 TEST_DB_IMAGE="public.ecr.aws/docker/library/postgres:17.11-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
+TEST_DB_NAME=""
+drop_test_database() {
+  [[ -z "$TEST_DB_NAME" ]] || docker rm -f -v "$TEST_DB_NAME" >/dev/null 2>&1 || true
+  TEST_DB_NAME=""
+}
 test_database() {
   git grep -q CLUSTERAGENT_TEST_POSTGRES_DSN -- '*_test.go' || return 0
   if [[ -z "${CLUSTERAGENT_TEST_POSTGRES_DSN:-}" ]]; then
     TEST_DB_NAME="clusteragent-gate-$$-$RANDOM"
-    trap 'docker rm -f -v "$TEST_DB_NAME" >/dev/null 2>&1 || true' EXIT
+    trap drop_test_database EXIT
     docker run -d --rm --name "$TEST_DB_NAME" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data --init \
       -e POSTGRES_PASSWORD=gate -e POSTGRES_DB=gate_test --entrypoint timeout "$TEST_DB_IMAGE" -s KILL 3600 \
       docker-entrypoint.sh postgres -c fsync=off >/dev/null ||
-      die "no CLUSTERAGENT_TEST_POSTGRES_DSN and no docker: the tests of the store would skip"
+      die "no CLUSTERAGENT_TEST_POSTGRES_DSN, and docker started no database: the tests of the store would skip"
     local tries=0 port
     until docker exec "$TEST_DB_NAME" pg_isready -q -h 127.0.0.1 -U postgres; do
       tries=$((tries + 1)); [[ "$tries" -lt 60 ]] || die "the test database did not start"
@@ -108,7 +113,7 @@ test_database() {
     port="$(docker port "$TEST_DB_NAME" 5432/tcp | head -n 1)"
     export CLUSTERAGENT_TEST_POSTGRES_DSN="postgres://postgres:gate@127.0.0.1:${port##*:}/gate_test?sslmode=disable"
   fi
-  [[ "$CLUSTERAGENT_TEST_POSTGRES_DSN" =~ ^postgres(ql)?://[^@/]+@(127\.0\.0\.1|localhost):[0-9]+/[a-z0-9_]+_test(\?sslmode=disable)?$ ]] ||
+  [[ "$CLUSTERAGENT_TEST_POSTGRES_DSN" =~ ^postgres(ql)?://[A-Za-z0-9_]{1,63}:[A-Za-z0-9_.~-]+@(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}/[a-z][a-z0-9_]{0,57}_test(\?sslmode=disable)?$ ]] ||
     die "CLUSTERAGENT_TEST_POSTGRES_DSN must be postgres://<user>:<password>@127.0.0.1:<port>/<name>_test"
 }
 
@@ -167,6 +172,7 @@ run_code_gates() {
   step "Vet";    go vet ./...                  || die "go vet failed";   ok "go vet"
   test_database
   step "Test";   CGO_ENABLED=1 go test -race ./... || die "go test failed"; ok "go test"
+  drop_test_database
 }
 
 # =============================================================================
