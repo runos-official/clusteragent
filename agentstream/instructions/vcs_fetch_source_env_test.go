@@ -225,6 +225,7 @@ func TestResolveManifestEnvVars_ControlCharFailsLoud(t *testing.T) {
 //   - nil pointer        → field OMITTED          → conductor preserves live state
 //   - non-nil &{}        → "resolvedEnvVars":{}    → conductor applies (clears)
 //   - non-nil &{k:v}     → "resolvedEnvVars":{...} → conductor applies (replace)
+//
 // If omitempty ever collapsed present-empty into absent, the anti-wipe vs
 // explicit-clear distinction would silently break.
 func TestVcsFetchSourceResponse_EnvWireShape(t *testing.T) {
