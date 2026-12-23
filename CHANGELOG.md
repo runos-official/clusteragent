@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
+Write a change under the section of the next version (create it when it is
+missing). `## Unreleased` is not a section that the release can cut.
 
 ## v1.4.2
 
