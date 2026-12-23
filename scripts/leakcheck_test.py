@@ -202,6 +202,57 @@ def expect_clean(label: str, text: str) -> None:
     print("  FAIL  no-catch %s (exit %d)\n%s" % (label, code, out))
 
 
+def own_environ() -> dict:
+    """The environment for a program that uses git in a folder of this test.
+
+    Git sets GIT_DIR and more for each program that a hook starts. With them the
+    git calls of this test would commit in the repository of the caller, so drop
+    every variable that git itself calls local to one repository.
+    """
+    local = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        env={"PATH": os.environ["PATH"]}, stdout=subprocess.PIPE, text=True, check=True,
+    ).stdout.split()
+    if "GIT_DIR" not in local:
+        raise RuntimeError("git rev-parse --local-env-vars does not name GIT_DIR")
+    return {name: value for name, value in os.environ.items() if name not in local}
+
+
+def check_the_repository_of_the_caller_stays_alone() -> None:
+    """The check above must not write where GIT_DIR points.
+
+    The caller is a throwaway repository here, so this does no harm when it fails.
+    """
+    global CHECKS
+    CHECKS += 1
+    name = "the git calls of this test leave the repository that GIT_DIR names alone"
+
+    def state(root):
+        found = {}
+        for folder, _, files in os.walk(root):
+            for f in files:
+                with open(os.path.join(folder, f), "rb") as fh:
+                    found[os.path.join(folder, f)] = fh.read()
+        return found
+
+    with tempfile.TemporaryDirectory() as caller:
+        subprocess.run(["git", "init", "-q", caller], check=True, stdout=subprocess.DEVNULL,
+                       env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        before, saved = state(caller), dict(os.environ)
+        os.environ.update(GIT_DIR=os.path.join(caller, ".git"), GIT_INDEX_FILE=os.path.join(caller, ".git", "index"))
+        try:
+            caught = untracked_file_is_caught()
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        good = caught and state(caller) == before
+    if good:
+        print("  PASS  %s" % name)
+        return
+    FAILURES.append(name)
+    print("  FAIL  %s" % name)
+
+
 def check_untracked_files_are_scanned() -> None:
     """A full-tree scan must see a file that is in the tree but not yet git-added.
 
@@ -216,9 +267,18 @@ def check_untracked_files_are_scanned() -> None:
     """
     global CHECKS
     CHECKS += 1
+    if untracked_file_is_caught():
+        print("  PASS  untracked file in the working tree is scanned")
+        return
+    FAILURES.append("untracked file in the working tree is scanned")
+    print("  FAIL  untracked file in the working tree is scanned")
+
+
+def untracked_file_is_caught() -> bool:
     token = dotted(10, 11, 12, 13)
     with tempfile.TemporaryDirectory() as tmp:
-        run = lambda *a: subprocess.run(a, cwd=tmp, check=True,
+        environ = own_environ()
+        run = lambda *a: subprocess.run(a, cwd=tmp, check=True, env=environ,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         run("git", "init", "-q")
         run("git", "config", "user.email", "t@example.invalid")
@@ -232,14 +292,9 @@ def check_untracked_files_are_scanned() -> None:
             fh.write("host at %s\n" % token)
         proc = subprocess.run(
             [sys.executable, CHECKER, "--no-baseline"],
-            cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cwd=tmp, env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
-        caught = proc.returncode != 0 and token in proc.stdout
-    if caught:
-        print("  PASS  untracked file in the working tree is scanned")
-        return
-    FAILURES.append("untracked file in the working tree is scanned")
-    print("  FAIL  untracked file in the working tree is scanned")
+        return proc.returncode != 0 and token in proc.stdout
 
 
 def main() -> int:
@@ -247,6 +302,7 @@ def main() -> int:
     print()
     print("SCAN COVERAGE")
     check_untracked_files_are_scanned()
+    check_the_repository_of_the_caller_stays_alone()
 
     print()
     print("MUST CATCH")
