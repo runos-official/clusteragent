@@ -291,6 +291,7 @@ func TestCreateCLIDeployToken_HarborOsidPresenceMatrix(t *testing.T) {
 func TestCreateCLIDeployToken_ScopedPurposeAndExpiry(t *testing.T) {
 	originalScoped := createScopedUploadToken
 	t.Cleanup(func() { createScopedUploadToken = originalScoped })
+	const durableJobID = "7e57ed00-0000-4000-8000-000000000001"
 	tests := []struct {
 		name          string
 		purpose       string
@@ -317,8 +318,11 @@ func TestCreateCLIDeployToken_ScopedPurposeAndExpiry(t *testing.T) {
 			binding.CreatedAt = createdAt.Format(time.RFC3339Nano)
 			binding.ExpiresAt = createdAt.Add(5 * time.Minute).Format(time.RFC3339Nano)
 			calls := 0
-			createScopedUploadToken = func(_ string, _ string, _ string, _ string, _ []datastore.BuildArg, expiry time.Time, got datastore.UploadAuthorityBinding, _ string) error {
+			createScopedUploadToken = func(_ string, _ string, _ string, _ string, _ []datastore.BuildArg, expiry time.Time, got datastore.UploadAuthorityBinding, gotJobID string) error {
 				calls++
+				if gotJobID != durableJobID {
+					t.Errorf("stored durable job id = %q, want %q", gotJobID, durableJobID)
+				}
 				if expiry.Format(time.RFC3339Nano) != binding.ExpiresAt || got != binding {
 					t.Errorf("storage changed binding or expiry: expiry=%s want=%s", expiry, binding.ExpiresAt)
 				}
@@ -327,7 +331,7 @@ func TestCreateCLIDeployToken_ScopedPurposeAndExpiry(t *testing.T) {
 			payload, err := commons.JsonB64Encode(CreateCLIDeployTokenRequest{
 				OSID: "app-" + binding.AppID, CliUploadID: binding.UploadID, Purpose: tc.purpose,
 				ExpirySeconds: tc.expirySeconds, AuthorizationClassification: datastore.AuthorizationScoped,
-				AuthorizationBinding: &binding,
+				AuthorizationBinding: &binding, DurableJobID: durableJobID,
 			})
 			if err != nil {
 				t.Fatal(err)
