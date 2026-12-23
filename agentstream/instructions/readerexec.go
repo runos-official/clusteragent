@@ -257,9 +257,10 @@ func readerClusterRoleRules() []rbacv1.PolicyRule {
 		// Cluster-scoped core reads that the built-in `view` role misses. No
 		// core "*" and no secrets.
 		{APIGroups: []string{""}, Resources: []string{"nodes", "namespaces", "persistentvolumes", "componentstatuses"}, Verbs: []string{"get", "list", "watch"}},
-		// Kubelet-served node subresources for health/capacity diagnostics
-		// (read paths only; exec/attach require `create`, which is not granted).
-		{APIGroups: []string{""}, Resources: []string{"nodes/metrics", "nodes/stats", "nodes/proxy"}, Verbs: []string{"get"}},
+		// Kubelet metrics and stats for health/capacity diagnostics. Never
+		// nodes/proxy: `get` on it reaches every GET endpoint of each kubelet
+		// through the API server.
+		{APIGroups: []string{""}, Resources: []string{"nodes/metrics", "nodes/stats"}, Verbs: []string{"get"}},
 		{APIGroups: []string{"metrics.k8s.io"}, Resources: []string{"nodes", "pods"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, Verbs: []string{"get", "list", "watch"}},
@@ -329,9 +330,27 @@ func reconcileReaderClusterRole(ctx context.Context, clientset *k8s.Clientset) e
 	if !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create reader ClusterRole: %w", err)
 	}
-	existing, getErr := clientset.RbacV1().ClusterRoles().Get(ctx, readerClusterRole, metav1.GetOptions{})
-	if getErr != nil {
-		return fmt.Errorf("get reader ClusterRole: %w", getErr)
+	return updateReaderClusterRole(ctx, clientset, desired)
+}
+
+// UpdateExistingReaderRole gives the reader ClusterRole that an older agent
+// wrote the rules of this agent. The agent calls it at its start, so a right
+// that a new version drops does not stay until the next assistant read. A
+// cluster that has no reader yet stays without one.
+func UpdateExistingReaderRole(ctx context.Context, clientset k8s.Interface) error {
+	readerMu.Lock() // an assistant read can update the same role
+	defer readerMu.Unlock()
+	err := updateReaderClusterRole(ctx, clientset, readerClusterRoleRules())
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func updateReaderClusterRole(ctx context.Context, clientset k8s.Interface, desired []rbacv1.PolicyRule) error {
+	existing, err := clientset.RbacV1().ClusterRoles().Get(ctx, readerClusterRole, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get reader ClusterRole: %w", err)
 	}
 	if reflect.DeepEqual(existing.Rules, desired) {
 		return nil // already up to date; skip the write (no audit/resourceVersion churn)

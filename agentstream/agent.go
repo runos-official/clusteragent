@@ -13,6 +13,7 @@ import (
 	"github.com/runos-official/clusteragent/agentstream/instructions"
 	"github.com/runos-official/clusteragent/agentstream/l2sec"
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -37,6 +38,15 @@ type streamManager struct {
 
 	// renew renews the agent certificate. Nil means renewCert; tests set it.
 	renew func() error
+
+	// dialRenewal connects for a renewal. Nil means ConnectToServer; tests set
+	// it.
+	dialRenewal func(ctx context.Context) (l2sec.NodewardClient, func(), error)
+
+	// unsavedTLS is a renewed certificate that is not in the Secret yet. The
+	// next try stores it and asks for no other one. Only the certificate
+	// monitor uses it.
+	unsavedTLS *TLSData
 
 	// handover decides when this agent steps aside for a newer pod of its
 	// Deployment (stepaside.go). Nil turns the handover off; tests leave it
@@ -410,13 +420,7 @@ func (sm *streamManager) runStream(streamCtx context.Context, stream grpc.BidiSt
 	// finding 1403: draining a package-wide map here could close a
 	// successor's still-pending waiter if this cleanup ran late; lt.pending
 	// belongs to no other Lifetime, so this can never happen now).
-	lt.pending.Range(func(key, value any) bool {
-		if respChan, ok := value.(chan *l2sec.ToClusterAgent); ok {
-			close(respChan)
-		}
-		lt.pending.Delete(key)
-		return true
-	})
+	lt.drainPending()
 
 	return err
 }
@@ -614,15 +618,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 
 	log.Printf("Received instruction with tag %s of type: %s", tagID.String(), instruction.Type)
 
-	if respChanValue, exists := lt.pending.Load(tagID.String()); exists {
-		responseChan := respChanValue.(chan *l2sec.ToClusterAgent)
-		select {
-		case responseChan <- instruction:
-			return
-		default:
-			log.Printf("Warning: Could not deliver response for tag %s", tagID.String())
-		}
-		lt.pending.Delete(tagID.String())
+	if lt.deliverReply(tagID.String(), instruction) {
 		return
 	}
 
@@ -635,6 +631,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 		handler, exists = streamingHandler(instruction)
 	}
 	if !exists {
+		log.Printf("No handler found for message type: %s", instruction.Type)
 		respondWithErr(fmt.Sprintf("No handler found for message type: %s", instruction.Type), tagID)
 		return
 	}
@@ -644,7 +641,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 	duration := time.Since(start).Milliseconds()
 
 	if err != nil {
-		log.Printf("Error processing %s in %dms: %v", instruction.Type, duration, err)
+		log.Printf("Error processing %s in %dms: %s", instruction.Type, duration, logsafe.Error(err))
 		respondWithErr(fmt.Sprintf("Error processing %s: %v", instruction.Type, err), tagID)
 		return
 	}
@@ -658,7 +655,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 }
 
 func respondWithErr(errMsg string, tagID uuid.UUID) {
-	log.Printf("Responding with error: %s on tag %s", errMsg, tagID)
+	log.Printf("Responding with an error of %d bytes on tag %s", len(errMsg), tagID)
 	type errorResponse struct {
 		ErrMsg string `json:"errMsg"`
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/runos-official/clusteragent/datastore"
 	"github.com/runos-official/clusteragent/drain"
 	"github.com/runos-official/clusteragent/harborclient"
+	"github.com/runos-official/clusteragent/logsafe"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -859,7 +860,7 @@ func finishPushedImage(ctx context.Context, clientset kubernetes.Interface, in B
 	}
 
 	if err := patchDeploymentImage(ctx, clientset, in, imageTag); err != nil {
-		log.Printf("Failed to patch deployment for job %s: %v", in.JobID, err)
+		log.Printf("Failed to patch deployment for job %s: %s", in.JobID, logsafe.APIError(err))
 		datastore.InsertBuildKitLog(in.JobID, fmt.Sprintf("ERROR: Failed to patch deployment: %v", err))
 		if statusErr := setStatus(in.JobID, datastore.JobStatusFailed); statusErr != nil {
 			log.Printf("Failed to record deployment failure for job %s: %v", in.JobID, statusErr)

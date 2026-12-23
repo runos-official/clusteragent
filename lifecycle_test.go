@@ -160,3 +160,26 @@ func TestStartupCleanup_WaitsUntilNoOtherAgentPodRuns(t *testing.T) {
 		t.Fatalf("events = %s, want %s", got, want)
 	}
 }
+
+// The API server can be away when the agent starts. The update of the reader
+// role then retries, and it starts only when the older agent pod has gone
+// (FCR 1152).
+func TestUpdateReaderRole_RetriesUntilTheAPIServerAnswers(t *testing.T) {
+	alone, calls := false, 0
+	updateReaderRole(
+		func() { alone = true },
+		func() error {
+			if !alone {
+				t.Error("the role was updated while another agent pod could run")
+			}
+			if calls++; calls < 3 {
+				return fmt.Errorf("connection refused")
+			}
+			return nil
+		},
+		time.Millisecond,
+	)
+	if calls != 3 {
+		t.Fatalf("attempts = %d, want 3: two failures and one success", calls)
+	}
+}

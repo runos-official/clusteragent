@@ -38,6 +38,11 @@ const (
 	aloneCheckEvery = 5 * time.Second
 	aloneMaxWait    = 38 * time.Minute
 
+	// readerRoleRetryEvery and readerRoleTimeout bound one attempt to update
+	// the role of the assistant reader at the agent start.
+	readerRoleRetryEvery = 30 * time.Second
+	readerRoleTimeout    = 10 * time.Second
+
 	reasonRestart = "build interrupted by agent restart: the previous agent process ended while the build ran"
 )
 
@@ -142,4 +147,25 @@ func startupCleanup(waitAlone func(), sweep func(), failRows failRowsFunc, relea
 	waitAlone()
 	sweep()
 	reconcileUntilDone(failRows, release, every, maxWait)
+}
+
+// updateReaderRole runs update until it succeeds, for as long as the API server
+// is not ready. It first waits until no other agent pod runs (waitAlone): an
+// older agent would write its own rules back. Run it in a goroutine; nothing
+// else of the agent waits for it.
+func updateReaderRole(waitAlone func(), update func() error, every time.Duration) {
+	waitAlone()
+	for failures := 0; ; failures++ {
+		err := update()
+		if err == nil {
+			if failures > 0 {
+				log.Printf("Updated the assistant reader role after %d failed attempt(s)", failures)
+			}
+			return
+		}
+		if failures == 0 {
+			log.Printf("Could not update the assistant reader role, retrying every %s: %v", every, err)
+		}
+		time.Sleep(every)
+	}
 }

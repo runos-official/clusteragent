@@ -3,6 +3,7 @@ package instructions
 import (
 	"fmt"
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 	"io"
 	"log"
 	"net/http"
@@ -79,7 +80,7 @@ func WebRequestFollowFromServer(jsonB64 string) (string, string, error) {
 	// (this flow follows redirects manually, and each hop dials through the same
 	// guarded transport) and pins the dial to defeat DNS rebinding.
 	if err := validateOutboundScheme(request.URL); err != nil {
-		log.Printf("WebRequestFollowFromServer refused: %v", err)
+		log.Printf("WebRequestFollowFromServer refused: %s", logsafe.Error(err))
 		return "", "", err
 	}
 

@@ -22,6 +22,7 @@ import (
 	"github.com/runos-official/clusteragent/datastore"
 	"github.com/runos-official/clusteragent/dns01"
 	"github.com/runos-official/clusteragent/drain"
+	"github.com/runos-official/clusteragent/logsafe"
 	"github.com/runos-official/clusteragent/siblings"
 	"github.com/runos-official/clusteragent/sqlwrapper"
 	"github.com/runos-official/clusteragent/version"
@@ -29,6 +30,7 @@ import (
 )
 
 func main() {
+	log.SetOutput(logsafe.Writer(os.Stderr))
 	log.Printf("Starting the RunOS Cluster Agent v%s", version.Version)
 
 	// Initialize datastore
@@ -102,6 +104,18 @@ func main() {
 		},
 		datastore.FailNonTerminalBuildKitJobs, drain.Release,
 		reconcileRetryEvery, reconcileMaxWait)
+
+	// Give the assistant reader role of an older agent the rules of this one.
+	if k8sErr == nil {
+		go updateReaderRole(
+			func() { waitUntilAlone(k8sClient, k8sErr) },
+			func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), readerRoleTimeout)
+				defer cancel()
+				return instructions.UpdateExistingReaderRole(ctx, k8sClient.GetClientset())
+			},
+			readerRoleRetryEvery)
+	}
 
 	// Start services
 	go dns01.Start()

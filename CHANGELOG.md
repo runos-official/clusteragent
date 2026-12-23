@@ -6,6 +6,35 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
+Write a change under the section of the next version (create it when it is
+missing). `## Unreleased` is not a section that the release can cut.
+
+## v1.4.2
+
+### Fixed
+
+- A reply that arrived at the moment the control stream closed could write to
+  a waiter that was already closed. The agent caught the panic, but logged a
+  stack trace and sent a stray error.
+- The download of a stored source archive no longer uses up its single-use token
+  when the cluster API fails before the download starts.
+- The read-only role of the assistant no longer has `nodes/proxy`, which
+  reached every read endpoint of each kubelet. `kubectl top` works as before; a
+  raw read below `/api/v1/nodes/<name>/proxy/` is refused. The agent updates the
+  role of an existing cluster when it starts.
+- A scoped upload token request without `durableJobId` is refused with that
+  reason instead of "Failed to store token".
+- The pod log records names, codes and sizes, and no content. A build is logged
+  with the names of its build arguments and the size of its output; the output
+  stays in the build log of the job, which also shows build arguments by name
+  only. A database statement is logged without its values, a database error with
+  its code, a refused write with its reason, and a URL without its user and query.
+  The replies to the control plane are unchanged.
+- A certificate renewal that ends without a clear answer is tried again after
+  about 30 seconds, then with growing pauses up to an hour. Before, the next try
+  came a day later, and the old certificate could end first. A renewed
+  certificate that could not be stored is written again each minute. A clear refusal
+  waits for the daily check, as before.
 
 ## v1.4.1
 

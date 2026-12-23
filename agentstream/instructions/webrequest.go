@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/runos-official/clusteragent/commons"
+	"github.com/runos-official/clusteragent/logsafe"
 )
 
 const (
@@ -83,7 +84,7 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 	// additionally refuses loopback/link-local/cloud-metadata IPs on every hop
 	// (including redirects) and pins the dial to defeat DNS rebinding.
 	if err := validateOutboundScheme(request.Url); err != nil {
-		log.Printf("WebRequestFromServer refused: %v", err)
+		log.Printf("WebRequestFromServer refused: %s", logsafe.Error(err))
 		return "", "", err
 	}
 
@@ -105,7 +106,7 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 
 	req, err := http.NewRequest(method, request.Url, reqBody)
 	if err != nil {
-		log.Printf("Error creating request: %v", err)
+		log.Printf("Error creating request: %s", logsafe.Error(err))
 		return "", "", err
 	}
 
@@ -119,7 +120,7 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 	// Execute request
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("Error executing request: %v", err)
+		log.Printf("Error executing request: %s", logsafe.Error(err))
 		return "", "", err
 	}
 	defer resp.Body.Close()
@@ -127,7 +128,7 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 	// Read response body, bounded to avoid OOM on a hostile/huge response.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, webRequestMaxBodyBytes))
 	if err != nil {
-		log.Printf("Error reading response body: %v", err)
+		log.Printf("Error reading response body: %s", logsafe.Error(err))
 		return "", "", err
 	}
 

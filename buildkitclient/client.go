@@ -121,6 +121,34 @@ func redactURLCredentials(urlStr string) string {
 	return urlStr
 }
 
+// argsForLog is the buildctl argument list without URL credentials and with the
+// names of the build arguments only.
+func argsForLog(args []string) []string {
+	out := make([]string, len(args))
+	for i, arg := range args {
+		if name, _, ok := strings.Cut(arg, "="); ok && strings.HasPrefix(arg, "build-arg:") {
+			arg = name + "=(not logged)"
+		}
+		out[i] = redactURLCredentials(arg)
+	}
+	return out
+}
+
+// recordBuildOutput stores the output of a build in the build log of the job. The
+// pod log gets its size.
+func recordBuildOutput(jobID, stream, output string) {
+	lost := 0
+	for _, line := range strings.Split(output, "\n") {
+		if line == "" {
+			continue
+		}
+		if err := datastore.InsertBuildKitLog(jobID, redactURLCredentials(line)); err != nil {
+			lost++
+		}
+	}
+	log.Printf("[Build %s] %s: %d bytes in the build log, %d lines could not be stored", jobID, stream, len(output), lost)
+}
+
 // BuildConfig holds configuration for a BuildKit build.
 //
 // LocalContextPath is the cloned/extracted source root on disk and is used
@@ -370,42 +398,16 @@ func Build(ctx context.Context, clientset kubernetes.Interface, config BuildConf
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	// Redact credentials from logs
-	argsForLog := make([]string, len(args))
-	copy(argsForLog, args)
-	for i, arg := range argsForLog {
-		if strings.Contains(arg, "@") && strings.Contains(arg, "://") {
-			// Redact credentials in URLs (e.g., http://user:pass@host -> http://***:***@host)
-			argsForLog[i] = redactURLCredentials(arg)
-		}
-	}
-
-	log.Printf("Executing buildctl: %s", strings.Join(argsForLog, " "))
-	datastore.InsertBuildKitLog(config.JobID, fmt.Sprintf("Executing: buildctl %s", strings.Join(argsForLog, " ")))
+	command := strings.Join(argsForLog(args), " ")
+	log.Printf("Executing buildctl: %s", command)
+	datastore.InsertBuildKitLog(config.JobID, fmt.Sprintf("Executing: buildctl %s", command))
 
 	// Run build
 	err = cmd.Run()
 	log.Printf("BuildKit command completed for job %s, error: %v", config.JobID, err)
 
-	// Log all output (redact credentials)
-	if stdout.Len() > 0 {
-		for _, line := range strings.Split(stdout.String(), "\n") {
-			if line != "" {
-				redactedLine := redactURLCredentials(line)
-				log.Printf("[Build %s] STDOUT: %s", config.JobID, redactedLine)
-				datastore.InsertBuildKitLog(config.JobID, redactedLine)
-			}
-		}
-	}
-	if stderr.Len() > 0 {
-		for _, line := range strings.Split(stderr.String(), "\n") {
-			if line != "" {
-				redactedLine := redactURLCredentials(line)
-				log.Printf("[Build %s] STDERR: %s", config.JobID, redactedLine)
-				datastore.InsertBuildKitLog(config.JobID, redactedLine)
-			}
-		}
-	}
+	recordBuildOutput(config.JobID, "stdout", stdout.String())
+	recordBuildOutput(config.JobID, "stderr", stderr.String())
 
 	if err != nil {
 		// Capture the build pod's state BEFORE the deferred cleanup deletes
@@ -423,8 +425,6 @@ func Build(ctx context.Context, clientset kubernetes.Interface, config BuildConf
 			datastore.InsertBuildKitLog(config.JobID, fmt.Sprintf("ERROR: build timed out after %s; marking failed", timeout))
 		}
 		log.Printf("Build failed for job %s: %v", config.JobID, err)
-		log.Printf("Build stdout: %s", stdout.String())
-		log.Printf("Build stderr: %s", stderr.String())
 		datastore.UpdateBuildKitJobStatus(config.JobID, datastore.JobStatusFailed)
 		datastore.InsertBuildKitLog(config.JobID, fmt.Sprintf("ERROR: Build failed: %v", err))
 		return fmt.Errorf("build failed: %w", err)

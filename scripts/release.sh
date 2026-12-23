@@ -321,7 +321,8 @@ ok "Release workflow succeeded"
 # 5. Verify build-provenance attestation on the published image
 # =============================================================================
 step "Verifying image attestation for $IMAGE_NAME:$VERSION"
-if gh attestation verify "oci://${IMAGE_NAME}:${VERSION#v}" --repo "$NWO" >/dev/null 2>&1; then
+# gh 2.61.0 to 2.66.1 can end with exit 0 without a check (CVE-2025-25204), so look for a result.
+if [[ "$(gh attestation verify "oci://${IMAGE_NAME}:${VERSION#v}" --repo "$NWO" --format json 2>/dev/null)" == *'"verificationResult"'* ]]; then
   ok "image attestation verified"
 else
   warn "could not verify image attestation automatically (verify manually: gh attestation verify oci://${IMAGE_NAME}:${VERSION#v} --repo $NWO)"

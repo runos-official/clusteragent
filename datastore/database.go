@@ -92,6 +92,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"regexp"
@@ -519,20 +520,29 @@ func readAdminSecret(client kubernetes.Interface, ns, name string) (user, passwo
 	return user, password, nil
 }
 
+// appGormConfig logs a failed or slow statement with placeholders in place of its
+// values.
+func appGormConfig(out io.Writer) *gorm.Config {
+	return &gorm.Config{
+		Logger: logger.New(log.New(out, "\r\n", log.LstdFlags), logger.Config{
+			SlowThreshold:        200 * time.Millisecond,
+			LogLevel:             logger.Warn,
+			ParameterizedQueries: true,
+			Colorful:             true,
+		}),
+		NamingStrategy: schema.NamingStrategy{
+			TablePrefix: tablePrefix,
+		},
+	}
+}
+
 // openGORM dials the application database as the application role and verifies
 // the connection with a single Ping. Unlike the previous implementation it does
 // NOT loop internally: the reconcile loop owns retry/backoff, so a transient
 // failure here just returns an error and the loop retries.
 func openGORM(cfg dbConfig, password string) (*gorm.DB, error) {
 	dsn := dsnFor(cfg.host, cfg.port, cfg.user, password, cfg.name)
-	gormCfg := &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Warn),
-		NamingStrategy: schema.NamingStrategy{
-			TablePrefix: tablePrefix,
-		},
-	}
-
-	gdb, err := gorm.Open(postgres.Open(dsn), gormCfg)
+	gdb, err := gorm.Open(postgres.Open(dsn), appGormConfig(os.Stdout))
 	if err != nil {
 		return nil, fmt.Errorf("open postgres %s:%s/%s: %w", cfg.host, cfg.port, cfg.name, err)
 	}
