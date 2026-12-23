@@ -39,6 +39,15 @@ type streamManager struct {
 	// renew renews the agent certificate. Nil means renewCert; tests set it.
 	renew func() error
 
+	// dialRenewal connects for a renewal. Nil means ConnectToServer; tests set
+	// it.
+	dialRenewal func(ctx context.Context) (l2sec.NodewardClient, func(), error)
+
+	// unsavedTLS is a renewed certificate that is not in the Secret yet. The
+	// next try stores it and asks for no other one. Only the certificate
+	// monitor uses it.
+	unsavedTLS *TLSData
+
 	// handover decides when this agent steps aside for a newer pod of its
 	// Deployment (stepaside.go). Nil turns the handover off; tests leave it
 	// nil unless they test it.
