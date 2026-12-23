@@ -22,7 +22,9 @@
 #   2. Code gates  - leak gate (PUBLIC repo: whole-tree scan for credentials and
 #                    un-baselined internal identifiers, cannot be skipped), then
 #                    go build ./... (CGO off, proves the static/cross build),
-#                    go vet ./..., go test -race ./... (CGO on; race needs cgo).
+#                    go vet ./..., go test -race ./... (CGO on; race needs cgo)
+#                    with a throwaway PostgreSQL in docker, or the one that
+#                    CLUSTERAGENT_TEST_POSTGRES_DSN names.
 #   3. Deploy      - tag the dev commit and push the tag + dev. The record
 #                    branches are not touched until step 6.
 #   4. CI watch    - wait for the Release workflow run for this tag to succeed.
@@ -84,6 +86,32 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# The store has tests that need a real PostgreSQL. Without CLUSTERAGENT_TEST_POSTGRES_DSN
+# they skip, and `go test` is green. So this starts a throwaway server in docker, or
+# takes the one of the caller, and stops the gate when there is neither. The tests
+# drop tables, so only a database on this machine whose name ends in _test counts.
+TEST_DB_IMAGE="public.ecr.aws/docker/library/postgres:17.11-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
+test_database() {
+  git grep -q CLUSTERAGENT_TEST_POSTGRES_DSN -- '*_test.go' || return 0
+  if [[ -z "${CLUSTERAGENT_TEST_POSTGRES_DSN:-}" ]]; then
+    TEST_DB_NAME="clusteragent-gate-$$-$RANDOM"
+    trap 'docker rm -f -v "$TEST_DB_NAME" >/dev/null 2>&1 || true' EXIT
+    docker run -d --rm --name "$TEST_DB_NAME" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data --init \
+      -e POSTGRES_PASSWORD=gate -e POSTGRES_DB=gate_test --entrypoint timeout "$TEST_DB_IMAGE" -s KILL 3600 \
+      docker-entrypoint.sh postgres -c fsync=off >/dev/null ||
+      die "no CLUSTERAGENT_TEST_POSTGRES_DSN and no docker: the tests of the store would skip"
+    local tries=0 port
+    until docker exec "$TEST_DB_NAME" pg_isready -q -h 127.0.0.1 -U postgres; do
+      tries=$((tries + 1)); [[ "$tries" -lt 60 ]] || die "the test database did not start"
+      sleep 1
+    done
+    port="$(docker port "$TEST_DB_NAME" 5432/tcp | head -n 1)"
+    export CLUSTERAGENT_TEST_POSTGRES_DSN="postgres://postgres:gate@127.0.0.1:${port##*:}/gate_test?sslmode=disable"
+  fi
+  [[ "$CLUSTERAGENT_TEST_POSTGRES_DSN" =~ ^postgres(ql)?://[^@/]+@(127\.0\.0\.1|localhost):[0-9]+/[a-z0-9_]+_test(\?sslmode=disable)?$ ]] ||
+    die "CLUSTERAGENT_TEST_POSTGRES_DSN must be postgres://<user>:<password>@127.0.0.1:<port>/<name>_test"
+}
+
 # =============================================================================
 # The code gates. One copy, called by the release path (section 2) and by the
 # code-gates-only mode. Both gates below CANNOT be skipped in either mode.
@@ -137,6 +165,7 @@ run_code_gates() {
 
   step "Build";  CGO_ENABLED=0 go build ./... || die "go build failed"; ok "go build"
   step "Vet";    go vet ./...                  || die "go vet failed";   ok "go vet"
+  test_database
   step "Test";   CGO_ENABLED=1 go test -race ./... || die "go test failed"; ok "go test"
 }
 
