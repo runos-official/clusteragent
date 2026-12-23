@@ -316,6 +316,13 @@ def main() -> int:
         "runos" + "_new_AbCdEfGhJk." + UNAMBIGUOUS_32 + "\n",
         "runos" + "_new_AbCdEfGhJk",
     )
+    # 1.6.1: base64url puts "-" and "_" at any place.
+    expect_catch(
+        "a new prefix whose secret has an early dash and underscore",
+        "runos" + "_new_AbCdEfGhJk.Ab-3_K9zQ7mN2pR5tV8wY1Cd1Ef4\n",
+        "runos" + "_new_AbCdEfGhJk",
+    )
+    expect_clean("lower-case words in the place of a secret", "runos" + "_pat_abc123.the-secret-half-extra\n")
     # The already-shipped pasted output, both addresses in one line.
     expect_catch("pasted source address in a shipped test comment", '// "the secure handshake FAILED: %s",\n' % PASTED_ERROR, PASTED_SRC)
     expect_catch("pasted destination address in the same line", '// "the secure handshake FAILED: %s",\n' % PASTED_ERROR, PASTED_DST)

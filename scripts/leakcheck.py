@@ -60,7 +60,7 @@ import re
 import subprocess
 import sys
 
-LEAKCHECK_VERSION = "1.6.0"
+LEAKCHECK_VERSION = "1.6.1"
 
 # ---------------------------------------------------------------------------
 # Credential shapes. Kept in step with CREDENTIAL in scripts/release.sh.
@@ -116,6 +116,10 @@ LEAKCHECK_VERSION = "1.6.0"
 #     and wider pattern too.
 #   - The cs_ shape of clusteragent 1.4.0 and the Debian version rule of
 #     nodeagent 1.3.1, which lived in one repo each.
+# 1.6.1: the secret of the general form can hold "-" and "_" at any place.
+# Such a secret must hold a capital or a digit, so that "the-secret-half" in a
+# test stays text. Random characters always have one.
+#
 # Not covered, because it is no standing secret: `runos_pass_v1.`, the signed
 # pass of one session. It ends within minutes, and the public test vectors of
 # the verifiers are full of them.
@@ -126,7 +130,7 @@ CREDENTIAL_RE = re.compile(
     r"|(runos_(?:pat|key)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43})"
     r"|(runos_pat_[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{10}\.[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{32})"
     r"|(runos_ntk_[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{10}\.[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{32})"
-    r"|(runos_(?!pass_v)[a-z]{2,12}_[A-Za-z0-9-]+\.[A-Za-z0-9]{20,})"
+    r"|(runos_(?!pass_v)[a-z]{2,12}_[A-Za-z0-9-]+\.(?:[A-Za-z0-9]{20,}|(?-i:(?=[a-z_-]*[A-Z0-9]))[A-Za-z0-9_-]{20,}))"
     r"|(rk_[A-Za-z0-9_-]{43})"
     r"|((?<![A-Za-z0-9_-])(?:rk|at|rt|mcp|oat|xat|prq|prd|prr|rrt|rjt|cs)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))"
     r"|(xox[baprs]-[A-Za-z0-9-]{10,})"
@@ -346,20 +350,6 @@ def is_apt_package_version_context(path: str, token: str, text: str) -> bool:
     if os.path.basename(path) == "apt_cache_policy_packages.txt":
         patterns.append(rf"^\s*(?:\*\*\*\s+)?{quoted}\s+\d+\s*$")
     return any(re.search(pattern, text) for pattern in patterns)
-
-
-def classify_ip(token: str):
-    """Return the address if it must be reported, or None if it is allowed."""
-    try:
-        addr = ipaddress.ip_address(token)
-    except ValueError:
-        return None
-    for net in ALLOWED_NETS:
-        if addr.version == net.version and addr in net:
-            return None
-    if is_ipv4_netmask(addr):
-        return None
-    return addr
 
 
 def scan_line(path: str, lineno: int, text: str, patterns: list) -> list:
