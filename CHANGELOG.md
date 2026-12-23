@@ -14,6 +14,8 @@ as the GitHub release notes, so every released version needs a section here.
 - A reply that arrived at the moment the control stream closed could write to
   a waiter that was already closed. The agent caught the panic, but logged a
   stack trace and sent a stray error.
+- The download of a stored source archive no longer uses up its single-use token
+  when the cluster API fails before the download starts.
 
 ## v1.4.1
 

@@ -8,9 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/runos-official/clusteragent/agentstream"
 	"github.com/runos-official/clusteragent/datastore"
 	"github.com/runos-official/clusteragent/harborclient"
+)
+
+// Variables so tests can replace the datastore and Harbor.
+var (
+	loadPullToken = datastore.GetPullToken
+	pullArchive   = harborclient.PullArchive
 )
 
 // HandleCLIPullDownload streams a previously archived CLI tarball back to the
@@ -28,7 +33,7 @@ func HandleCLIPullDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	token := pathParts[0]
 
-	pullToken, err := datastore.GetPullToken(token)
+	pullToken, err := loadPullToken(token)
 	if err != nil {
 		log.Printf("Pull token lookup failed: %v", err)
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
@@ -47,12 +52,6 @@ func HandleCLIPullDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := datastore.MarkUploadTokenUsed(token, nil); err != nil {
-		log.Printf("Failed to mark pull token as used: %v", err)
-		http.Error(w, "Token validation failed", http.StatusInternalServerError)
-		return
-	}
-
 	osid, cliUploadID, ok := strings.Cut(pullToken.DeployConfig, ":")
 	if !ok || osid == "" || cliUploadID == "" {
 		log.Printf("Pull token has malformed deploy_config: %q", pullToken.DeployConfig)
@@ -62,16 +61,18 @@ func HandleCLIPullDownload(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	k8sClient, err := agentstream.NewK8sClient()
-	if err != nil {
-		log.Printf("Pull: failed to create K8s client: %v", err)
-		http.Error(w, "Internal error", http.StatusInternalServerError)
-		return
-	}
-	buildkitConfig, err := k8sClient.GetBuildKitConfig(ctx)
+	buildkitConfig, err := readBuildKitConfig(ctx)
 	if err != nil {
 		log.Printf("Pull: failed to get BuildKit config: %v", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
+
+	// The atomic claim comes last before the download, so a configuration read
+	// that failed leaves the token usable for a retry.
+	if err := claimUploadToken(token, nil); err != nil {
+		log.Printf("Failed to mark pull token as used: %v", err)
+		http.Error(w, "Token validation failed", http.StatusInternalServerError)
 		return
 	}
 
@@ -87,7 +88,7 @@ func HandleCLIPullDownload(w http.ResponseWriter, r *http.Request) {
 	pullCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	if err := harborclient.PullArchive(pullCtx, cfg, osid, cliUploadID, w); err != nil {
+	if err := pullArchive(pullCtx, cfg, osid, cliUploadID, w); err != nil {
 		log.Printf("Pull: failed to stream archive osid=%s cliUploadID=%s: %v", osid, cliUploadID, err)
 		// Headers already sent, can't change status; client will see truncated body.
 		return
