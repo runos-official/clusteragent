@@ -491,9 +491,11 @@ func setupPostgresTestDB(t *testing.T, dsn string) *gorm.DB {
 		t.Fatalf("automigrate: %v", err)
 	}
 	// This database persists across runs (unlike setupTestDB's fresh SQLite
-	// file per test), so start from an empty table every time.
-	if err := gdb.Exec("TRUNCATE TABLE " + tablePrefix + "upload_tokens").Error; err != nil {
-		t.Fatalf("truncate %supload_tokens: %v", tablePrefix, err)
+	// file per test), so start from empty tables every time: the tokens, and
+	// the job rows and logs that these tests write under fixed ids.
+	tables := []string{UploadTokenModel{}.TableName(), BuildKitJobModel{}.TableName(), BuildKitLogModel{}.TableName()}
+	if err := gdb.Exec("TRUNCATE TABLE " + strings.Join(tables, ", ")).Error; err != nil {
+		t.Fatalf("truncate %v: %v", tables, err)
 	}
 
 	prev := setHandle(gdb)
