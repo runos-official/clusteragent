@@ -36,6 +36,12 @@ missing). `## Unreleased` is not a section that the release can cut.
   certificate that could not be stored is written again each minute. A clear refusal
   waits for the daily check, as before.
 
+### Security
+
+- The agent builds with Go 1.26.12 instead of Go 1.26.11, and golang.org/x/net
+  moves from v0.60.0 to v0.64.0 (GO-2026-7037, GO-2026-7039, GO-2026-7049,
+  GO-2026-7051, GO-2026-7052).
+
 ## v1.4.1
 
 ### Changed
