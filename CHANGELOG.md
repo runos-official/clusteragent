@@ -41,6 +41,8 @@ missing). `## Unreleased` is not a section that the release can cut.
 - The agent builds with Go 1.26.12 instead of Go 1.26.11, and golang.org/x/net
   moves from v0.60.0 to v0.64.0 (GO-2026-7037, GO-2026-7039, GO-2026-7049,
   GO-2026-7051, GO-2026-7052).
+- OpenTelemetry (otel, otel/sdk, otel/trace and otel/metric) moves from v1.45.0 to
+  v1.47.0 (GO-2026-6974, GO-2026-6975).
 
 ## v1.4.1
 
