@@ -33,7 +33,7 @@ missing). `## Unreleased` is not a section that the release can cut.
 - A certificate renewal that ends without a clear answer is tried again after
   about 30 seconds, then with growing pauses up to an hour. Before, the next try
   came a day later, and the old certificate could end first. A renewed
-  certificate that could not be stored is stored at the next try. A clear refusal
+  certificate that could not be stored is written again each minute. A clear refusal
   waits for the daily check, as before.
 
 ## v1.4.1

@@ -101,7 +101,13 @@ func (sm *streamManager) monitorCert(ctx context.Context, daily <-chan time.Time
 			return
 		}
 		wait := renewalRetryWait(tries)
-		tries++
+		if sm.unsavedTLS != nil {
+			// Only this pod has the new certificate, and a restart would lose it.
+			// The write asks nobody but the API server of the cluster.
+			wait = time.Minute - fullJitter(30*time.Second, nil)
+		} else {
+			tries++
+		}
 		log.Printf("Cert monitor: the renewal ended without a clear answer; trying again in %s", wait.Round(time.Second))
 		again = after(wait)
 	}

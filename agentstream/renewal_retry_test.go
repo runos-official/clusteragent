@@ -131,7 +131,7 @@ func TestLostRenewalAnswerIsAskedAgainInTime(t *testing.T) {
 func TestRenewedCertificateIsStoredLaterWithoutASecondRequest(t *testing.T) {
 	sm, fake, clientset := renewingManager(t, 0)
 	var mu sync.Mutex
-	failures := 2
+	failures := 12
 	clientset.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -144,10 +144,19 @@ func TestRenewedCertificateIsStoredLaterWithoutASecondRequest(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	runMonitor(t, sm)
+	m := runMonitor(t, sm)
 	storedCertificate(t, sm, fake)
 	if got := fake.callCount(); got != 1 {
 		t.Errorf("%d renewals, want 1", got)
+	}
+	// A restart of the pod loses the certificate, so the waits do not grow.
+	if got := len(m.waits); got != 12 {
+		t.Errorf("%d waits, want 12", got)
+	}
+	for len(m.waits) > 0 {
+		if wait := <-m.waits; wait < 30*time.Second || wait > time.Minute {
+			t.Errorf("the next write waits %s, want 30 s to 1 min", wait)
+		}
 	}
 }
 
