@@ -410,13 +410,7 @@ func (sm *streamManager) runStream(streamCtx context.Context, stream grpc.BidiSt
 	// finding 1403: draining a package-wide map here could close a
 	// successor's still-pending waiter if this cleanup ran late; lt.pending
 	// belongs to no other Lifetime, so this can never happen now).
-	lt.pending.Range(func(key, value any) bool {
-		if respChan, ok := value.(chan *l2sec.ToClusterAgent); ok {
-			close(respChan)
-		}
-		lt.pending.Delete(key)
-		return true
-	})
+	lt.drainPending()
 
 	return err
 }
@@ -614,15 +608,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 
 	log.Printf("Received instruction with tag %s of type: %s", tagID.String(), instruction.Type)
 
-	if respChanValue, exists := lt.pending.Load(tagID.String()); exists {
-		responseChan := respChanValue.(chan *l2sec.ToClusterAgent)
-		select {
-		case responseChan <- instruction:
-			return
-		default:
-			log.Printf("Warning: Could not deliver response for tag %s", tagID.String())
-		}
-		lt.pending.Delete(tagID.String())
+	if lt.deliverReply(tagID.String(), instruction) {
 		return
 	}
 

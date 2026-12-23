@@ -2,6 +2,7 @@ package agentstream
 
 import (
 	"context"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,9 @@ type Lifetime struct {
 	stream  grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.ToClusterAgent]
 	live    atomic.Bool
 	pending sync.Map
+	// replyMu keeps a reply from being written to a waiter that drainPending
+	// closes at the same moment: a send on a closed channel panics.
+	replyMu sync.Mutex
 }
 
 // newLifetime returns a Lifetime that is live for stream.
@@ -55,6 +59,39 @@ func newLifetime(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.T
 // to coordinate who calls it first.
 func (lt *Lifetime) end() {
 	lt.live.Store(false)
+}
+
+// deliverReply hands a reply to the waiter registered under tag. It reports
+// whether there was one.
+func (lt *Lifetime) deliverReply(tag string, reply *l2sec.ToClusterAgent) bool {
+	// The send below never blocks, so the lock is held only briefly.
+	lt.replyMu.Lock()
+	defer lt.replyMu.Unlock()
+	value, exists := lt.pending.Load(tag)
+	if !exists {
+		return false
+	}
+	select {
+	case value.(chan *l2sec.ToClusterAgent) <- reply:
+	default:
+		log.Printf("Warning: Could not deliver response for tag %s", tag)
+		lt.pending.Delete(tag)
+	}
+	return true
+}
+
+// drainPending closes and removes every waiter, so no call waits for a reply
+// that the ended stream cannot bring.
+func (lt *Lifetime) drainPending() {
+	lt.replyMu.Lock()
+	defer lt.replyMu.Unlock()
+	lt.pending.Range(func(key, value any) bool {
+		if respChan, ok := value.(chan *l2sec.ToClusterAgent); ok {
+			close(respChan)
+		}
+		lt.pending.Delete(key)
+		return true
+	})
 }
 
 // Live reports whether lt's stream can still be used for anything: sending

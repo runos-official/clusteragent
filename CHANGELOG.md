@@ -7,6 +7,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.4.2
+
+### Fixed
+
+- A reply that arrived at the moment the control stream closed could write to
+  a waiter that was already closed. The agent caught the panic, but logged a
+  stack trace and sent a stray error.
+
 ## v1.4.1
 
 ### Changed
