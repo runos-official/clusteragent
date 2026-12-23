@@ -2,7 +2,7 @@
 """leakcheck: keep internal identifiers and credentials out of a PUBLIC repo.
 
 This file is IDENTICAL in every public RunOS repo (nodeagent, clusteragent,
-desktop, cli). Do not fork it. Change it here, then copy it across and bump
+desktop, cli, runostty, sessiongate, rolekeeper, agent-plugin). Do not fork it. Change it here, then copy it across and bump
 LEAKCHECK_VERSION so drift is visible in a diff.
 
 WHERE IT RUNS
@@ -60,7 +60,7 @@ import re
 import subprocess
 import sys
 
-LEAKCHECK_VERSION = "1.4.0"
+LEAKCHECK_VERSION = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # Credential shapes. Kept in step with CREDENTIAL in scripts/release.sh.
@@ -77,31 +77,58 @@ LEAKCHECK_VERSION = "1.4.0"
 # not trip it. No public repo contained the string at all when this was added,
 # so it introduced no false positive.
 #
-# 1.4.0: Objective 109 added a second typed RunOS credential,
-# `runos_key_<id>.<secret>` (the Account API Key), and the id for both typed
-# credentials is now a canonical lowercase UUID, not the old legacy
-# alphanumeric-only id the 1.2.0 pattern assumed. Measured: a real-shaped
-# `runos_pat_<uuid>.<43-char-secret>` token passed this gate clean before this
-# change, because `[A-Za-z0-9]{6,}` cannot cross the hyphens in a UUID. The id
-# and secret character classes below widen to `-` (id) and `_-` (secret, the
-# base64url alphabet) so both the legacy shape and the new UUID-keyed shape
-# match, for both `pat` and `key`. This is a strict superset of the 1.2.0
-# charset, so every token that matched before still matches.
+# 1.4.0 (Story 343 / FCR2030, review finding 1106): the 1.2.0/1.3.0 shape
+# (`[A-Za-z0-9]{6,}\.[A-Za-z0-9]{20,}`) missed the credential it was meant to
+# catch whenever the id or secret used a character outside plain alnum, which
+# is the common case, not the exception:
+#   - the NEW typed PAT/Account API Key bearer is
+#     `runos_(pat|key)_<canonical lowercase UUID>.<43-char unpadded base64url>`
+#     (FPL411, contract 1.0.1) -- a real UUID always has hyphens, which the old
+#     `[A-Za-z0-9]` id class rejected, and a real base64url secret frequently
+#     has `-`/`_`, which the old secret class also rejected.
+#   - the EXISTING legacy Conductor shape is exactly
+#     `runos_pat_<10-char unambiguous>.<32-char unambiguous>` (apiKeys.ts
+#     KEY_ID_LENGTH/SECRET_LENGTH/UNAMBIGUOUS_CHARS); there is no legacy
+#     `runos_key_`, only the new typed one.
+#   - Roid's OWN legacy personal-key secret, still minted today
+#     (roid/internal/server/personalkeys.go, accounts.go), is
+#     `rk_<43-char unpadded base64url>`, a different prefix and shape this
+#     checker never covered.
 #
-# Also 1.4.0: Roid's own bare OAuth client-secret shape, `cs_<43 b64url
-# chars>` (roid/internal/secretshape/secretshape.go, commit
-# 1a970c8edd96e7d057420409689586106750a24b), had no match anywhere in this
-# repo's public gates. The fixed 43-character tail is exact, not a minimum, so
-# the pattern requires it exactly, bounded on both sides by a non-identifier
-# character, the same boundary rule secretshape.go itself enforces. Three
-# letters is not enough entropy on its own, so this alternative leans on the
-# fixed length rather than the prefix to stay precise.
+# 1.5.0 (review finding 1150): added the Notify API key shape,
+# `runos_ntk_<10-char unambiguous>.<32-char unambiguous>`, 53 characters
+# total (handbook article 220, create-notify-key: "keyValue is a token of
+# the form runos_ntk_<id>.<secret>, 53 characters long"). A notify key is
+# not a RunOS auth credential, but it is a bearer secret this CLI's own
+# commands mint and display (account/notify-keys/add), so it belongs in
+# the same floor.
+#
+# 1.6.0 (FCR 3920): every token prefix that RunOS issues, in one version for
+# every public repo. leakcheck_test.py lists the prefixes and the code that
+# makes each one. Add a new prefix there first. What changed:
+#   - `runos_vpn_<session>.<secret>`, the token of a VPN device, was missing.
+#   - `runos_<word>_<id>.<secret>` in general: the next prefix in this form is
+#     caught before anyone adds it here.
+#   - The bare bearers of Roid (`<prefix>_` and exactly 43 base64url
+#     characters) came with false positives: `rt_` stands inside long names in
+#     tests. Both ends must now be no part of a longer word, the rule of
+#     Roid's own roid/internal/secretshape/secretshape.go. rk_ keeps its older
+#     and wider pattern too.
+#   - The cs_ shape of clusteragent 1.4.0 and the Debian version rule of
+#     nodeagent 1.3.1, which lived in one repo each.
+# Not covered, because it is no standing secret: `runos_pass_v1.`, the signed
+# pass of one session. It ends within minutes, and the public test vectors of
+# the verifiers are full of them.
 # ---------------------------------------------------------------------------
 CREDENTIAL_RE = re.compile(
     r"(gh[pousr]_[A-Za-z0-9]{20,})"
     r"|(github_pat_[A-Za-z0-9_]{20,})"
-    r"|(runos_(?:pat|key)_[A-Za-z0-9-]{6,}\.[A-Za-z0-9_-]{20,})"
-    r"|((?<![A-Za-z0-9_-])cs_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))"
+    r"|(runos_(?:pat|key)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43})"
+    r"|(runos_pat_[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{10}\.[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{32})"
+    r"|(runos_ntk_[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{10}\.[ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789]{32})"
+    r"|(runos_(?!pass_v)[a-z]{2,12}_[A-Za-z0-9-]+\.[A-Za-z0-9]{20,})"
+    r"|(rk_[A-Za-z0-9_-]{43})"
+    r"|((?<![A-Za-z0-9_-])(?:rk|at|rt|mcp|oat|xat|prq|prd|prr|rrt|rjt|cs)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))"
     r"|(xox[baprs]-[A-Za-z0-9-]{10,})"
     r"|(AKIA[0-9A-Z]{16})"
     r"|(-----BEGIN [A-Z ]*PRIVATE KEY-----)"
@@ -304,6 +331,37 @@ def classify_ip(token: str):
     return addr
 
 
+def is_apt_package_version_context(path: str, token: str, text: str) -> bool:
+    """True when apt output identifies token as a Debian package version.
+
+    1.3.1. A four-part Debian version can have the same shape as an IPv4
+    address. The exception uses apt's line grammar instead of an address range.
+    Arbitrary addresses in 0.0.0.0/8 therefore stay reportable.
+    """
+    quoted = re.escape(token)
+    patterns = [
+        rf"^\s*(?:Installed|Candidate):\s+{quoted}\s*$",
+        rf"^\s*(?:Inst|Conf)\s+.*(?:\[{quoted}\]|\({quoted}(?:\s|\)))",
+    ]
+    if os.path.basename(path) == "apt_cache_policy_packages.txt":
+        patterns.append(rf"^\s*(?:\*\*\*\s+)?{quoted}\s+\d+\s*$")
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def classify_ip(token: str):
+    """Return the address if it must be reported, or None if it is allowed."""
+    try:
+        addr = ipaddress.ip_address(token)
+    except ValueError:
+        return None
+    for net in ALLOWED_NETS:
+        if addr.version == net.version and addr in net:
+            return None
+    if is_ipv4_netmask(addr):
+        return None
+    return addr
+
+
 def scan_line(path: str, lineno: int, text: str, patterns: list) -> list:
     findings = []
     snippet = text.strip()
@@ -321,6 +379,8 @@ def scan_line(path: str, lineno: int, text: str, patterns: list) -> list:
 
     for match in IPV4_CANDIDATE_RE.finditer(text):
         token = match.group(1)
+        if is_apt_package_version_context(path, token, text):
+            continue
         if classify_ip(token) is not None:
             findings.append(Finding(path, lineno, "ipv4", token, snippet))
 
@@ -598,6 +658,24 @@ def tracked_files() -> list:
     return [p for p in out.split("\0") if p]
 
 
+def working_tree_files() -> list:
+    """Everything in the tree that git would take: tracked, plus untracked and
+    not ignored.
+
+    UNTRACKED FILES COUNT. A full-tree scan is what a person runs to check their
+    own work before committing, and at that moment the new file usually is not
+    added yet. Measured 2026-09-13: this reported clean while an untracked file
+    in the tree carried a real account id. The pre-commit hook caught the same
+    content seconds later, because git stages before the hook runs, so nothing
+    leaked; what was wrong was telling the reader they were clean.
+
+    --exclude-standard so .gitignore is honoured and a build directory is not
+    scanned.
+    """
+    out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    return sorted({p for p in out.split("\0") if p})
+
+
 def fail(message: str):
     sys.stderr.write("leakcheck: %s\n" % message)
     sys.exit(2)
@@ -656,7 +734,11 @@ def main(argv) -> int:
         elif args.rng:
             findings = scan_diff(git("diff", *(DIFF_ARGS + (args.rng,))), patterns, skip_globs)
         else:
-            findings = scan_files(tracked_files(), patterns, skip_globs)
+            # --update writes the baseline, which records what has SHIPPED, so it
+            # stays on tracked files: a transient file in someone's tree must
+            # never be written in as an accepted leak.
+            files = tracked_files() if args.update else working_tree_files()
+            findings = scan_files(files, patterns, skip_globs)
 
     credentials = [f for f in findings if f.kind == "credential"]
     internal = [f for f in findings if f.kind != "credential"]
