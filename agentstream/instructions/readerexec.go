@@ -330,9 +330,27 @@ func reconcileReaderClusterRole(ctx context.Context, clientset *k8s.Clientset) e
 	if !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create reader ClusterRole: %w", err)
 	}
-	existing, getErr := clientset.RbacV1().ClusterRoles().Get(ctx, readerClusterRole, metav1.GetOptions{})
-	if getErr != nil {
-		return fmt.Errorf("get reader ClusterRole: %w", getErr)
+	return updateReaderClusterRole(ctx, clientset, desired)
+}
+
+// UpdateExistingReaderRole gives the reader ClusterRole that an older agent
+// wrote the rules of this agent. The agent calls it at its start, so a right
+// that a new version drops does not stay until the next assistant read. A
+// cluster that has no reader yet stays without one.
+func UpdateExistingReaderRole(ctx context.Context, clientset k8s.Interface) error {
+	readerMu.Lock() // an assistant read can update the same role
+	defer readerMu.Unlock()
+	err := updateReaderClusterRole(ctx, clientset, readerClusterRoleRules())
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func updateReaderClusterRole(ctx context.Context, clientset k8s.Interface, desired []rbacv1.PolicyRule) error {
+	existing, err := clientset.RbacV1().ClusterRoles().Get(ctx, readerClusterRole, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get reader ClusterRole: %w", err)
 	}
 	if reflect.DeepEqual(existing.Rules, desired) {
 		return nil // already up to date; skip the write (no audit/resourceVersion churn)

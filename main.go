@@ -103,6 +103,18 @@ func main() {
 		datastore.FailNonTerminalBuildKitJobs, drain.Release,
 		reconcileRetryEvery, reconcileMaxWait)
 
+	// Give the assistant reader role of an older agent the rules of this one.
+	if k8sErr == nil {
+		go updateReaderRole(
+			func() { waitUntilAlone(k8sClient, k8sErr) },
+			func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), readerRoleTimeout)
+				defer cancel()
+				return instructions.UpdateExistingReaderRole(ctx, k8sClient.GetClientset())
+			},
+			readerRoleRetryEvery)
+	}
+
 	// Start services
 	go dns01.Start()
 	go agentstream.Start()

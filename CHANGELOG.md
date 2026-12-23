@@ -19,8 +19,9 @@ missing). `## Unreleased` is not a section that the release can cut.
 - The download of a stored source archive no longer uses up its single-use token
   when the cluster API fails before the download starts.
 - The read-only role of the assistant no longer has `nodes/proxy`, which
-  reached every read endpoint of each kubelet. Node metrics and stats stay. The
-  agent updates the role of an existing cluster by itself.
+  reached every read endpoint of each kubelet. `kubectl top` works as before; a
+  raw read below `/api/v1/nodes/<name>/proxy/` is refused. The agent updates the
+  role of an existing cluster when it starts.
 - A scoped upload token request without `durableJobId` is refused with that
   reason instead of "Failed to store token".
 
