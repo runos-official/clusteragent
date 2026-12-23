@@ -257,9 +257,10 @@ func readerClusterRoleRules() []rbacv1.PolicyRule {
 		// Cluster-scoped core reads that the built-in `view` role misses. No
 		// core "*" and no secrets.
 		{APIGroups: []string{""}, Resources: []string{"nodes", "namespaces", "persistentvolumes", "componentstatuses"}, Verbs: []string{"get", "list", "watch"}},
-		// Kubelet-served node subresources for health/capacity diagnostics
-		// (read paths only; exec/attach require `create`, which is not granted).
-		{APIGroups: []string{""}, Resources: []string{"nodes/metrics", "nodes/stats", "nodes/proxy"}, Verbs: []string{"get"}},
+		// Kubelet metrics and stats for health/capacity diagnostics. Never
+		// nodes/proxy: `get` on it reaches every GET endpoint of each kubelet
+		// through the API server.
+		{APIGroups: []string{""}, Resources: []string{"nodes/metrics", "nodes/stats"}, Verbs: []string{"get"}},
 		{APIGroups: []string{"metrics.k8s.io"}, Resources: []string{"nodes", "pods"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, Verbs: []string{"get", "list", "watch"}},
