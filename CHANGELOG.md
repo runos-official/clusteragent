@@ -44,6 +44,14 @@ missing). `## Unreleased` is not a section that the release can cut.
 - OpenTelemetry (otel, otel/sdk, otel/trace and otel/metric) moves from v1.45.0 to
   v1.47.0 (GO-2026-6974, GO-2026-6975).
 
+## v1.4.2-rc.1
+
+This hidden release candidate is for final verification. It has the same cluster
+agent code as v1.4.2: a certificate renewal that ends without a clear answer is
+tried again after about 30 seconds, the pod log holds names, codes and sizes
+instead of content, and the agent builds with Go 1.26.12, golang.org/x/net v0.64.0
+and OpenTelemetry v1.47.0.
+
 ## v1.4.1
 
 ### Changed
