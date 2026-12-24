@@ -13,6 +13,20 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # The store tests need a real Postgres, the same image as in scripts/release.sh.
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17.11-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_PASSWORD: gate
+          POSTGRES_DB: gate_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -34,10 +48,19 @@ jobs:
 
       # The race detector needs cgo; the ubuntu runner ships gcc and runs this
       # natively on amd64, so CGO is on here only for -race.
+      # A skipped test is not a pass: go test stays green when the store tests
+      # find no database, so any skip makes this step red.
       - name: Run tests
         env:
           CGO_ENABLED: "1"
-        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+          CLUSTERAGENT_TEST_POSTGRES_DSN: postgres://postgres:gate@127.0.0.1:5432/gate_test?sslmode=disable
+        run: |
+          set -o pipefail
+          go test -race -v -coverprofile=coverage.out -covermode=atomic ./... | tee "$RUNNER_TEMP/tests.log"
+          if grep -E '^ *--- SKIP' "$RUNNER_TEMP/tests.log"; then
+            echo "::error::These tests were skipped. A skip is not a pass."
+            exit 1
+          fi
 
   changelog:
     name: Changelog extraction
