@@ -3,6 +3,7 @@ package webhook
 import (
 	"archive/tar"
 	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/runos-official/clusteragent/agentstream"
@@ -53,6 +54,16 @@ func dirLinkChain(hops int) []tarEntry {
 		entries = append(entries, tarEntry{name: fmt.Sprintf("l%d", i), typeflag: tar.TypeSymlink, linkname: target})
 	}
 	return append(entries, tarEntry{name: "l1/x", typeflag: tar.TypeReg, body: "x"})
+}
+
+// kernelLinks is how many symlinks the system of this test follows in one path.
+// The agent runs on Linux; a release also runs the tests on a Mac, which stops at
+// 32 (MAXSYMLINKS in sys/param.h).
+func kernelLinks() int {
+	if runtime.GOOS == "darwin" {
+		return 32
+	}
+	return maxExtractSymlinkHops
 }
 
 // TestDockerfileTargetParity is THE closure test for review findings 1311
@@ -178,8 +189,8 @@ func TestDockerfileTargetParity(t *testing.T) {
 			wantAccept: true,
 		},
 		{
-			name:       "a file through 40 links, the limit of the kernel",
-			entries:    dirLinkChain(40),
+			name:       "a file through as many links as the kernel follows",
+			entries:    dirLinkChain(kernelLinks()),
 			dockerfile: "Dockerfile",
 			wantAccept: true,
 		},
