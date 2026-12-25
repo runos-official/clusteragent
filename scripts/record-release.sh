@@ -23,8 +23,9 @@
 # `check` runs BEFORE the tag. It refuses a record that does not fit the env, a final
 # that is not cut from the commit a candidate shipped, and a final whose commit could
 # not fast-forward main, so no tag and no image exist when the refusal happens.
-# `advance` runs AFTER the release is verified and prints the facts main_before,
-# main_after and main_equals_final for a final on a prod target.
+# `advance` runs AFTER the release is verified. It prints the facts record_branch,
+# record_after and record_matches_source, and for a final on a prod target also
+# main_before, main_after and main_equals_final.
 set -euo pipefail
 
 CANDIDATE_RECORD="deployed"
@@ -65,7 +66,20 @@ advance_ff() {
     || die "the push of ${commit:0:12} to $branch was refused"
   after="$(remote_sha "$branch")"
   [ "$after" = "$commit" ] || die "$branch is at ${after:0:12} on origin after the push, expected ${commit:0:12}"
-  say "$branch moved from ${before:0:12} to ${commit:0:12}"
+  if [ -z "$before" ]; then
+    say "$branch did not exist; created at ${commit:0:12}"
+  else
+    say "$branch moved from ${before:0:12} to ${commit:0:12}"
+  fi
+}
+
+# record_candidate <branch> <commit>: advance the record branch and report it. advance_ff
+# dies when the branch is not at the commit, so the facts are true when they are printed.
+record_candidate() {
+  advance_ff "$1" "$2"
+  fm_fact record_branch "$1"
+  fm_fact record_after "$2"
+  fm_fact record_matches_source true
 }
 
 usage() {
@@ -143,13 +157,13 @@ cmd_advance() {
 
   # Asks for prod by name: any other environment must never reach the part that moves main.
   if [ "$FINAL" = "false" ] || [ "$ENV" != "prod" ]; then
-    advance_ff "$RECORD" "$commit"
+    record_candidate "$RECORD" "$commit"
     return 0
   fi
 
   # A final on a prod target. `deployed` first (a no-op when the candidate already put it here),
   # then main. The facts are printed before main moves, so a refusal still shows what main held.
-  advance_ff "$CANDIDATE_RECORD" "$commit"
+  record_candidate "$CANDIDATE_RECORD" "$commit"
 
   local before after
   before="$(remote_sha "$PROD_RECORD")"

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,14 +63,10 @@ func TestFinalPipelineChecksAndRecordsThroughTheScript(t *testing.T) {
 	if !strings.Contains(last.Run, "scripts/record-release.sh advance "+args) {
 		t.Fatalf("the last step must run the record script in advance mode with the target values, got:\n%s", last.Run)
 	}
-	for _, fact := range []string{"main_before", "main_after", "main_equals_final"} {
-		found := false
-		for _, e := range last.Expect {
-			found = found || e == fact
-		}
-		if !found {
-			t.Fatalf("the record step must expect the fact %s, has %q", fact, last.Expect)
-		}
+	// The script prints these three for every release. It prints the main facts for a final on a
+	// prod target only and fails itself when main is wrong, so a candidate must not be asked for them.
+	if want := []string{"record_branch", "record_after", "record_matches_source"}; !slices.Equal(last.Expect, want) {
+		t.Fatalf("the record step expects the facts %q, want %q", last.Expect, want)
 	}
 }
 

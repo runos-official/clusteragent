@@ -97,5 +97,5 @@ steps:
     description: "Only now, on success. A candidate fast-forwards deployed. A final fast-forwards deployed and main to the commit the final's tag names, and refuses anything that is not a fast-forward. Nothing is forced."
     run: scripts/record-release.sh advance "${{ version }}" "${{ target.env }}" "${{ target.branch }}" "${{ target.deployed_branch }}"
     timeout: 120
-    expect: [main_before, main_after, main_equals_final]
-    observe: Printed for a final on a prod target only. main_after must equal the final's tagged commit and main_equals_final must be true. main_before is what main held before.
+    expect: [record_branch, record_after, record_matches_source]
+    observe: Every release reports the record branch, its commit and that this is the tagged commit. A final on a prod target also reports main_before, main_after and main_equals_final, and the script fails when main is not at the tagged commit.

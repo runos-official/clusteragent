@@ -84,6 +84,13 @@ run_in f advance v1.0.0-rc.1 dev dev deployed >"$T/out" 2>"$T/err"
 expect_eq "advance: a candidate leaves main alone" "$(origin_sha f main)" "$C1"
 expect_eq "advance: a candidate leaves the record at the tag commit" "$(origin_sha f deployed)" "$C2"
 expect_eq "advance: a candidate prints no main fact" "$(fact main_before)" ""
+expect_eq "advance: a candidate names its record branch" "$(fact record_branch)" "deployed"
+expect_eq "advance: a candidate reports the commit of its record" "$(fact record_after)" "$C2"
+expect_eq "advance: a candidate reports that the record is at the tag commit" "$(fact record_matches_source)" "true"
+run_in f advance v1.0.0-rc.1 dev dev deployed-rc/obj-7 >"$T/out" 2>"$T/err"
+expect_eq "advance: the first record of a new branch says that it made the branch" "$(grep -c "deployed-rc/obj-7 did not exist; created at ${C2:0:12}" "$T/out")" "1"
+expect_eq "advance: the first record of a new branch names no empty commit" "$(grep -c "moved from" "$T/out")" "0"
+expect_eq "advance: the new branch is at the tag commit" "$(origin_sha f deployed-rc/obj-7)" "$C2"
 expect_fail "advance: a candidate may not record on main" run_in f advance v1.0.0-rc.1 dev dev main
 expect_eq "advance: the refused candidate left main alone" "$(origin_sha f main)" "$C1"
 
@@ -97,6 +104,8 @@ expect_eq "advance: deployed is at the final's commit" "$(origin_sha g deployed)
 expect_eq "advance: main_before is what main held" "$(fact main_before)" "$C1"
 expect_eq "advance: main_after is the final's commit" "$(fact main_after)" "$C2"
 expect_eq "advance: main_equals_final is true" "$(fact main_equals_final)" "true"
+expect_eq "advance: a final on prod names the candidate record branch" "$(fact record_branch)" "deployed"
+expect_eq "advance: a final on prod reports the commit of that record" "$(fact record_after)" "$C2"
 run_in g advance v1.0.0 prod dev main >"$T/out" 2>"$T/err"; rc=$?
 expect_eq "advance: running it again is a no-op" "$rc" "0"
 expect_eq "advance: the second run still reports main_equals_final" "$(fact main_equals_final)" "true"
