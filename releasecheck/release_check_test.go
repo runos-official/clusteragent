@@ -31,8 +31,10 @@ func recordScriptInputs(t *testing.T) {
 
 // hostileCallerEnv returns the caller's environment plus Go and git settings
 // that a developer machine or a hook can carry: a Go workspace, a foreign git
-// directory and a global git config that signs every commit with a signer that
-// fails. A fixture that inherits any of them fails.
+// directory, a git template whose hook refuses every commit, and git config from
+// each source (a file, GIT_CONFIG_COUNT and git -c, which arrives as
+// GIT_CONFIG_PARAMETERS) that signs every commit with a signer that fails. A
+// fixture that inherits any of them fails.
 func hostileCallerEnv(t *testing.T) []string {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -48,7 +50,19 @@ func hostileCallerEnv(t *testing.T) []string {
 	if err := os.WriteFile(gitconfig, []byte("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	template := filepath.Join(tmp, "template")
+	if err := os.MkdirAll(filepath.Join(template, "hooks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(template, "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return append(os.Environ(),
+		"GIT_TEMPLATE_DIR="+template,
+		"GIT_CONFIG_PARAMETERS='commit.gpgsign=true' 'gpg.program=false'",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=commit.gpgsign", "GIT_CONFIG_VALUE_0=true",
+		"GIT_CONFIG_KEY_1=gpg.program", "GIT_CONFIG_VALUE_1=false",
 		"GOWORK="+work,
 		"GIT_DIR="+filepath.Join(tmp, "foreign.git"),
 		"GIT_WORK_TREE="+tmp,
@@ -114,5 +128,26 @@ func TestReleaseScriptCodeGatesOnlyMode(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("release-check-test.sh failed: %v\n%s", err, out)
+	}
+}
+
+// A fixture that git could not make ends the script with an error. A case in a
+// half-made fixture can pass for the wrong reason (FCR 2977).
+func TestReleaseScriptTestStopsWhenAFixtureCannotBeMade(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	recordScriptInputs(t)
+	bin := t.TempDir()
+	stub := "#!/bin/sh\n[ \"$1\" != commit ] || exit 1\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join("..", "scripts", "release-check-test.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "cannot make fixture a") || strings.Contains(string(out), " passed, ") {
+		t.Errorf("err = %v, want a stop at the first fixture:\n%s", err, out)
 	}
 }

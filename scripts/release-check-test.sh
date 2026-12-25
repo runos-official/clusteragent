@@ -26,11 +26,13 @@ expect_no_out() { if grep -qF -- "$2" "$T/out"; then bad "$1: output has '$2'"; 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 # The fixture is its own Go module and its own git repository. No setting of the
 # caller reaches it: no Go workspace, no go env file, no GOPATH mode, no git
-# directory and no git config (a global commit.gpgsign alone breaks every commit).
+# directory, no git template (its hooks run at each commit) and no git config (a
+# global commit.gpgsign alone breaks every commit).
 # The fixture module has no dependencies, so the gates need no module download.
 export GOWORK=off GOENV=off GO111MODULE=on GOPROXY=off GOFLAGS=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
-      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
+      GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # A gh stub first on PATH. The code-gates-only mode must never call gh.
@@ -45,20 +47,24 @@ export PATH="$T/bin:$PATH"
 
 # fixture <name>: a git repository at $T/<name> with a two-file Go module and the
 # gate scripts, HEAD detached on its only commit, no dev branch, and an origin
-# path that does not exist.
+# path that does not exist. A step that fails ends the test: a case in a half-made
+# fixture proves nothing.
 fixture() {
+  make_fixture "$1" || { echo "release-check-test.sh: cannot make fixture $1" >&2; exit 1; }
+}
+make_fixture() {
   local d="$T/$1"
-  mkdir -p "$d/scripts" "$d/hello"
+  mkdir -p "$d/scripts" "$d/hello" &&
   cp "$HERE/release.sh" "$HERE/leakcheck.py" "$HERE/leakcheck.config" \
-     "$HERE/leakcheck.baseline" "$HERE/unscannable_check.py" "$d/scripts/"
-  printf 'module example.invalid/fixture\n\ngo 1.21\n' >"$d/go.mod"
-  printf 'package hello\n\n// Greeting returns a fixed greeting.\nfunc Greeting() string { return "hello" }\n' >"$d/hello/hello.go"
-  printf 'package hello\n\nimport "testing"\n\nfunc TestGreeting(t *testing.T) {\n\tif Greeting() != "hello" {\n\t\tt.Fatal("wrong greeting")\n\t}\n}\n' >"$d/hello/hello_test.go"
-  ( cd "$d" || exit 1
-    git init -q -b work .
-    git remote add origin "$T/no-such-origin.git"
-    git add -A && git commit -q -m fixture
-    git checkout -q --detach
+     "$HERE/leakcheck.baseline" "$HERE/unscannable_check.py" "$d/scripts/" &&
+  printf 'module example.invalid/fixture\n\ngo 1.21\n' >"$d/go.mod" &&
+  printf 'package hello\n\n// Greeting returns a fixed greeting.\nfunc Greeting() string { return "hello" }\n' >"$d/hello/hello.go" &&
+  printf 'package hello\n\nimport "testing"\n\nfunc TestGreeting(t *testing.T) {\n\tif Greeting() != "hello" {\n\t\tt.Fatal("wrong greeting")\n\t}\n}\n' >"$d/hello/hello_test.go" &&
+  ( cd "$d" &&
+    git init -q -b work . &&
+    git remote add origin "$T/no-such-origin.git" &&
+    git add -A && git commit -q -m fixture &&
+    git checkout -q --detach &&
     git branch -q -D work )
 }
 # run <name> [args...]: run the fixture's release.sh, output in $T/out, exit code in $T/rc.
