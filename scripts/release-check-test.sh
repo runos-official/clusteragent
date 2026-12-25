@@ -35,11 +35,14 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
       GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-# A gh stub first on PATH. The code-gates-only mode must never call gh.
+# A gh stub first on PATH. The code-gates-only mode must never call gh. The stub is
+# signed in only while $T/gh-signed-in exists.
 mkdir -p "$T/bin"
 cat >"$T/bin/gh" <<STUB
 #!/usr/bin/env bash
 echo "gh \$*" >>"$T/gh-calls"
+[ -e "$T/gh-signed-in" ] || exit 1
+case "\$1 \$2" in "auth status") exit 0 ;; "repo view") echo example/fixture; exit 0 ;; esac
 exit 1
 STUB
 chmod +x "$T/bin/gh"
@@ -178,6 +181,69 @@ expect_out "version and --check: runs the release preflight" "Preflight (v1.2.3)
 expect_out "version and --check: asks gh for the sign-in" "gh is not authenticated"
 expect_no_out "version and --check: does not enter the code-gates-only mode" "skipped release checks:"
 rm -f "$T/gh-calls"
+
+# 10. A candidate in its own worktree, while dev is checked out in another one. Only
+# the check of a release candidate may name an objective branch, and only with the
+# record branch of the same number. Such a check moves no ref and no worktree.
+fixture s
+OBJ=fm/obj-9-candidate
+printf '# Changelog\n\n## v1.1.0\n\n- next\n\n## v1.1.0-rc.1\n\n- next\n' >"$T/s/CHANGELOG.md"
+( cd "$T/s" && git add CHANGELOG.md && git commit -q -m notes &&
+  git init -q --bare "$T/s-origin.git" && git remote set-url origin "$T/s-origin.git" &&
+  git checkout -q -b dev && git push -q origin dev dev:main &&
+  git worktree add -q -b "$OBJ" "$T/s-obj" &&
+  cd "$T/s-obj" && echo candidate >candidate.txt && git add candidate.txt && git commit -q -m candidate &&
+  git push -q origin "$OBJ" ) || { echo "release-check-test.sh: cannot make fixture s" >&2; exit 1; }
+: >"$T/gh-signed-in"
+s_refs() { git -C "$T/s" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags; git -C "$T/s-origin.git" for-each-ref; }
+scoped() { RUNOS_RELEASE_INTEGRATION_BRANCH="$1" RUNOS_RELEASE_RECORD_BRANCH="$2" run "$3" "$4" ${5+"$5"}; }
+S_BEFORE="$(s_refs)"
+scoped "$OBJ" deployed-rc/obj-9 s-obj v1.1.0-rc.1 --check
+expect_eq "objective candidate: exits 0 while dev is checked out elsewhere" "$(rc)" "0"
+expect_out "objective candidate: every gate ran" "All gates passed"
+expect_eq "objective candidate: its worktree stays on the branch" "$(git -C "$T/s-obj" symbolic-ref --short HEAD)" "$OBJ"
+expect_eq "objective candidate: the other worktree stays on dev" "$(git -C "$T/s" symbolic-ref --short HEAD)" "dev"
+expect_eq "objective candidate: no branch and no tag moved" "$(s_refs)" "$S_BEFORE"
+
+# The gates read the candidate, not dev: a credential that only the candidate has.
+( cd "$T/s-obj" && printf 'package hello\n\nconst key = "%s%s"\n' "AKI" "AEXAMPLEEXAMPLE00" >hello/key.go &&
+  git add hello/key.go && git commit -q -m key && git push -q origin "$OBJ" )
+scoped "$OBJ" deployed-rc/obj-9 s-obj v1.1.0-rc.1 --check
+if [ "$(rc)" != "0" ]; then ok "objective candidate: a credential in it fails"; else bad "objective candidate: a credential in it passes"; fi
+( cd "$T/s-obj" && git reset -q --hard HEAD~1 && git push -q -f origin "$OBJ" )
+
+# A record that the candidate does not hold: it could not move forward to it.
+git -C "$T/s-obj" push -q origin "$OBJ:refs/heads/deployed-rc/obj-9"
+scoped "$OBJ" deployed-rc/obj-9 s-obj v1.1.0-rc.1 --check
+expect_eq "objective candidate: passes with its record on origin" "$(rc)" "0"
+( cd "$T/s" && git checkout -q -b other && git commit -q --allow-empty -m other &&
+  git push -q -f origin other:refs/heads/deployed-rc/obj-9 && git checkout -q dev && git branch -q -D other )
+scoped "$OBJ" deployed-rc/obj-9 s-obj v1.1.0-rc.1 --check
+if [ "$(rc)" != "0" ]; then ok "objective candidate: a diverged record fails"; else bad "objective candidate: a diverged record passes"; fi
+expect_out "objective candidate: a diverged record is named" "deployed-rc/obj-9 cannot fast-forward"
+
+refused() { # <label> <branch> <record> <worktree> <text> <args...>
+  local label="$1" branch="$2" record="$3" tree="$4" text="$5"; shift 5
+  scoped "$branch" "$record" "$tree" "$@"
+  if [ "$(rc)" != "0" ]; then ok "$label: refused"; else bad "$label: exited 0"; fi
+  expect_out "$label: says why" "$text"
+  expect_no_out "$label: runs no gate" "Leak gate"
+}
+refused "objective branch: a release"        "$OBJ" deployed-rc/obj-9 s-obj "only allowed for an RC in --check mode" v1.1.0-rc.1
+refused "objective branch: a final"          "$OBJ" deployed-rc/obj-9 s-obj "only allowed for an RC in --check mode" v1.1.0 --check
+refused "objective branch: another number"   "$OBJ" deployed-rc/obj-8 s-obj "matching record branch" v1.1.0-rc.1 --check
+refused "objective branch: no record"        "$OBJ" ""                s-obj "matching record branch" v1.1.0-rc.1 --check
+refused "a branch that is no objective"      feature/x deployed-rc/obj-9 s-obj "valid objective branch" v1.1.0-rc.1 --check
+refused "an empty branch name"               "" deployed-rc/obj-9     s-obj "valid objective branch" v1.1.0-rc.1 --check
+refused "dev with an objective record"       dev deployed-rc/obj-9    s "valid objective branch" v1.1.0-rc.1 --check
+refused "an unknown record"                  dev other                s "release record must be" v1.1.0-rc.1 --check
+refused "a candidate that records on main"   dev main                 s "cannot record on main" v1.1.0-rc.1 --check
+refused "objective branch: wrong worktree"   "$OBJ" deployed-rc/obj-9 s "start the scoped release gate on" v1.1.0-rc.1 --check
+scoped "$OBJ" deployed-rc/obj-9 s-obj "" --check
+expect_eq "the code gates alone ignore the branch names" "$(rc)" "0"
+run s v1.1.0-rc.1 --check
+expect_eq "without the two variables dev is checked, as before" "$(rc)" "0"
+rm -f "$T/gh-signed-in"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

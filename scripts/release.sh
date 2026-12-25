@@ -14,6 +14,11 @@
 # moves no branch. Go can still download a missing module or toolchain, so the
 # gates work offline only with a filled module cache. It checks no release.
 #
+# With --check and a version, a pipeline names its branches:
+#   RUNOS_RELEASE_INTEGRATION_BRANCH  the branch that it tags (default dev). A
+#                                     candidate can name an objective branch.
+#   RUNOS_RELEASE_RECORD_BRANCH       the record of that branch.
+#
 # What it does, in order (any failure aborts before the tag is created):
 #   1. Preflight   - tools present, VERSION well-formed, tag not already taken,
 #                    CHANGELOG has a matching section, working tree clean & synced,
@@ -48,7 +53,8 @@
 set -euo pipefail
 
 # ---- constants -------------------------------------------------------------
-INTEGRATION_BRANCH="dev"
+INTEGRATION_BRANCH="${RUNOS_RELEASE_INTEGRATION_BRANCH-dev}"
+RECORD_REQUEST="${RUNOS_RELEASE_RECORD_BRANCH:-}"
 DEPLOYED_BRANCH="deployed"
 PROD_BRANCH="main"
 RELEASE_WORKFLOW="release.yml"
@@ -81,6 +87,28 @@ if [[ -z "$VERSION" ]]; then
 else
   [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || \
     die "VERSION must look like v0.18.0 (got '$VERSION')"
+fi
+
+# The check of a candidate can name an objective branch instead of dev, with the
+# record branch of the same number. It then checks that branch in the worktree
+# where it is checked out, so dev can stay open in another one. A release always
+# uses dev. The code-gates-only mode reads neither name.
+SCOPED_RC="false"
+if [[ "$CODE_GATES_ONLY" == "true" ]]; then
+  :
+elif [[ "$INTEGRATION_BRANCH" != dev || "$RECORD_REQUEST" == deployed-rc/* ]]; then
+  [[ "$CHECK_ONLY" == "true" && "$VERSION" =~ -rc\.[0-9]+$ ]] || \
+    die "an objective branch is only allowed for an RC in --check mode"
+  [[ "$INTEGRATION_BRANCH" =~ ^fm/obj-([1-9][0-9]*)-[a-z0-9-]+$ ]] || \
+    die "name a valid objective branch for the scoped release gate"
+  [[ "$RECORD_REQUEST" == "deployed-rc/obj-${BASH_REMATCH[1]}" ]] || \
+    die "an objective branch requires its matching record branch"
+  DEPLOYED_BRANCH="$RECORD_REQUEST"
+  SCOPED_RC="true"
+elif [[ -n "$RECORD_REQUEST" && "$RECORD_REQUEST" != "$DEPLOYED_BRANCH" && "$RECORD_REQUEST" != "$PROD_BRANCH" ]]; then
+  die "the release record must be deployed, main, or the matching objective record"
+elif [[ "$RECORD_REQUEST" == "$PROD_BRANCH" && "$VERSION" == *-* ]]; then
+  die "a release candidate cannot record on $PROD_BRANCH"
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -204,6 +232,9 @@ step "Preflight ($VERSION)"
 for tool in git go gh; do
   command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
+if [[ "$SCOPED_RC" == "true" && "$(git symbolic-ref --quiet --short HEAD)" != "$INTEGRATION_BRANCH" ]]; then
+  die "start the scoped release gate on the requested objective branch"
+fi
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated (run: gh auth login)"
 
 git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
@@ -229,15 +260,31 @@ git rev-parse -q --verify "refs/heads/$INTEGRATION_BRANCH" >/dev/null || die "mi
 [[ "$(git rev-parse "$INTEGRATION_BRANCH")" == "$(git rev-parse "origin/$INTEGRATION_BRANCH")" ]] || \
   die "$INTEGRATION_BRANCH is not in sync with origin/$INTEGRATION_BRANCH (push or pull first)"
 
-DEPLOYED_EXISTS="false"
-if git rev-parse -q --verify "refs/heads/$DEPLOYED_BRANCH" >/dev/null; then
-  DEPLOYED_EXISTS="true"
+# The record that the release step advances. The record of an objective is read
+# from origin only: this checkout has perhaps never fetched it.
+DEPLOYED_REF=""
+if [[ "$SCOPED_RC" == "true" ]]; then
+  record_status=0
+  git ls-remote --exit-code origin "refs/heads/$DEPLOYED_BRANCH" >/dev/null 2>&1 || record_status=$?
+  case "$record_status" in
+    0)
+      DEPLOYED_REF="refs/remotes/origin/$DEPLOYED_BRANCH"
+      git fetch --quiet origin "+refs/heads/$DEPLOYED_BRANCH:$DEPLOYED_REF" || \
+        die "cannot fetch the objective release record from origin"
+      ;;
+    2) ;;
+    *) die "cannot query origin for the objective release record" ;;
+  esac
+elif git rev-parse -q --verify "refs/heads/$DEPLOYED_BRANCH" >/dev/null; then
+  DEPLOYED_REF="refs/heads/$DEPLOYED_BRANCH"
   git fetch --quiet origin "$DEPLOYED_BRANCH" || true
   if git rev-parse -q --verify "origin/$DEPLOYED_BRANCH" >/dev/null; then
     [[ "$(git rev-parse "$DEPLOYED_BRANCH")" == "$(git rev-parse "origin/$DEPLOYED_BRANCH")" ]] || \
       die "$DEPLOYED_BRANCH is not in sync with origin/$DEPLOYED_BRANCH"
   fi
-  git merge-base --is-ancestor "$DEPLOYED_BRANCH" "$INTEGRATION_BRANCH" || \
+fi
+if [[ -n "$DEPLOYED_REF" ]]; then
+  git merge-base --is-ancestor "$DEPLOYED_REF" "$INTEGRATION_BRANCH" || \
     die "$DEPLOYED_BRANCH cannot fast-forward to $INTEGRATION_BRANCH (histories diverged); reconcile manually"
 fi
 
@@ -252,8 +299,8 @@ if [[ "$VERSION" != *-* ]]; then
 fi
 
 # Base for the deploy payload = last shipped point.
-if [[ "$DEPLOYED_EXISTS" == "true" ]]; then
-  PAYLOAD_BASE="$DEPLOYED_BRANCH"
+if [[ -n "$DEPLOYED_REF" ]]; then
+  PAYLOAD_BASE="$DEPLOYED_REF"
 elif PAYLOAD_BASE="$(git describe --tags --abbrev=0 "$INTEGRATION_BRANCH" 2>/dev/null)"; then
   :
 else

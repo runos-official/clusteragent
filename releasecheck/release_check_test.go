@@ -72,8 +72,12 @@ func hostileCallerEnv(t *testing.T) []string {
 
 // gateChainRun is the one command both release pipelines run for the gate chain.
 // release.sh treats --check with an empty version as the code-gates-only mode,
-// so a real release must never reach this step with an empty version.
-const gateChainRun = `scripts/release.sh "${{ version }}" --check`
+// so a real release must never reach this step with an empty version. The two
+// branches are those of the target: without them the gate checks dev, and the
+// next step tags the branch of the target.
+const gateChainRun = `RUNOS_RELEASE_INTEGRATION_BRANCH="${{ target.branch }}" ` +
+	`RUNOS_RELEASE_RECORD_BRANCH="${{ target.deployed_branch }}" ` +
+	`scripts/release.sh "${{ version }}" --check`
 
 // In each pipeline, the gate chain command is unchanged, and the step before it
 // refuses an empty version. That order keeps a release run out of the
