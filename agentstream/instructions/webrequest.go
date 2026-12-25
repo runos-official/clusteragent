@@ -14,15 +14,11 @@ import (
 	"github.com/runos-official/clusteragent/logsafe"
 )
 
-const (
-	// webRequestTimeout bounds the total time of a single outbound HTTP
-	// request (connect + read body). AllowInsecure stays supported (legit for
-	// self-signed in-cluster endpoints); we only bound time and size so a slow
-	// or hostile endpoint can't hang or OOM the agent.
-	webRequestTimeout = 30 * time.Second
-	// webRequestMaxBodyBytes caps how much of a response body we will buffer.
-	webRequestMaxBodyBytes = 32 << 20 // 32 MiB
-)
+// webRequestTimeout bounds the total time of a single outbound HTTP
+// request (connect + read body). AllowInsecure stays supported (legit for
+// self-signed in-cluster endpoints); we only bound time and size (readWebBody)
+// so a slow or hostile endpoint can't hang or OOM the agent.
+const webRequestTimeout = 30 * time.Second
 
 // webRequestLogLine renders a non-sensitive one-line summary of an outbound web
 // request for logging. It deliberately omits anything that can carry secrets:
@@ -125,8 +121,7 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 	}
 	defer resp.Body.Close()
 
-	// Read response body, bounded to avoid OOM on a hostile/huge response.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, webRequestMaxBodyBytes))
+	body, err := readWebBody(resp.Body)
 	if err != nil {
 		log.Printf("Error reading response body: %s", logsafe.Error(err))
 		return "", "", err
@@ -141,5 +136,5 @@ func WebRequestFromServer(jsonB64 string) (string, string, error) {
 		return "", "", err
 	}
 
-	return "WEB_REQUEST_RESPONSE", responseJsonB64, nil
+	return webReplyType, responseJsonB64, nil
 }

@@ -52,6 +52,10 @@ missing). `## Unreleased` is not a section that the release can cut.
 - The Helm chart has no default image tag. An install without `image.tag` stops and
   names the setting. Before, it used `latest`, so a pod restart could change the
   version. The published manifest names its version, as before.
+- An answer of a service that is too large for the control stream, about 12 MiB of
+  text, is refused with its size. Before, the agent copied it several times, up to
+  1 GiB of memory, then the server ended the stream and every other request on it
+  failed. The same limit holds for every reply of the agent.
 
 ### Security
 

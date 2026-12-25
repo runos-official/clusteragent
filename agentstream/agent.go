@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"io"
 	"log"
 	"runtime/debug"
@@ -542,6 +543,13 @@ func sendOnLifetime(ctx context.Context, lt *Lifetime, msg *l2sec.FromClusterAge
 		msg.Tag = uuid.New().String()
 	}
 
+	// The server would end the stream on it, so it is refused before it waits for its turn.
+	if size := proto.Size(msg); size > commons.MaxReplyBytes {
+		err := &commons.ReplyTooLargeError{Size: size, Type: msg.Type}
+		log.Printf("Refused a message for the server: %v", err)
+		return err
+	}
+
 	select {
 	case lt.sendGate <- struct{}{}:
 	case <-ctx.Done():
@@ -676,6 +684,11 @@ func respond(jsonB64, replyType string, tagID uuid.UUID) {
 		JsonB64: jsonB64,
 		Type:    replyType,
 		Tag:     tagID.String(),
+	}
+	// One large reply fails its own request and not the stream.
+	if size := proto.Size(response); size > commons.MaxReplyBytes && replyType != "ERROR" {
+		respondWithErr((&commons.ReplyTooLargeError{Size: size, Type: replyType}).Error(), tagID)
+		return
 	}
 
 	err := SendToServer(response)

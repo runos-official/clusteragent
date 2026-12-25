@@ -111,7 +111,7 @@ func WebRequestFollowFromServer(jsonB64 string) (string, string, error) {
 				return "", nil, fmt.Errorf("hop %d: %w", hops, execErr)
 			}
 
-			bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, webRequestMaxBodyBytes))
+			bodyBytes, readErr := readWebBody(resp.Body)
 			resp.Body.Close()
 			if readErr != nil {
 				return "", nil, fmt.Errorf("hop %d read: %w", hops, readErr)
@@ -232,5 +232,5 @@ func WebRequestFollowFromServer(jsonB64 string) (string, string, error) {
 		return "", "", fmt.Errorf("encoding response: %w", err)
 	}
 
-	return "WEB_REQUEST_RESPONSE", responseJsonB64, nil
+	return webReplyType, responseJsonB64, nil
 }
