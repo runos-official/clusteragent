@@ -37,6 +37,9 @@ missing). `## Unreleased` is not a section that the release can cut.
   waits for the daily check, as before.
 - A scoped upload token whose authorization expires at a fraction finer than a
   microsecond works. Before, the agent created it and then refused every use.
+- `runos deploy` accepts an archive that writes a file through a chain of 11 to 40
+  symlinks. An archive with a symlink that has no target is refused before the
+  upload token is used. Before, the build failed later and the token was gone.
 - The Helm chart has no default image tag. An install without `image.tag` stops and
   names the setting. Before, it used `latest`, so a pod restart could change the
   version. The published manifest names its version, as before.

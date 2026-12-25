@@ -52,6 +52,7 @@ var simShapes = []simShape{
 	{name: "sym2dir", typeflag: tar.TypeSymlink, linkname: "realdir"},
 	{name: "sym2reg", typeflag: tar.TypeSymlink, linkname: "Dockerfile"},
 	{name: "sym2nil", typeflag: tar.TypeSymlink, linkname: "nothing-here"},
+	{name: "sym2empty", typeflag: tar.TypeSymlink},
 }
 
 // simBase is present in every generative archive: the configured

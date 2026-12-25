@@ -122,7 +122,7 @@ func (s *tarExtractSim) resolveLink(p string) (string, bool) {
 // symlink, a symlink chain that ends at a regular file, and a path nothing
 // has created yet are all false.
 func (s *tarExtractSim) resolvesToDir(p string) bool {
-	for hops := 0; hops <= maxDockerfileSymlinkHops; hops++ {
+	for hops := 0; hops <= maxExtractSymlinkHops; hops++ {
 		switch s.kindOf(p) {
 		case tarSimDir:
 			return true
@@ -143,7 +143,7 @@ func (s *tarExtractSim) resolvesToDir(p string) bool {
 // path it names, so an ancestor symlink can be replaced by the real
 // directory it stands for.
 func (s *tarExtractSim) followDirLinks(p string) string {
-	for hops := 0; hops < maxDockerfileSymlinkHops; hops++ {
+	for hops := 0; hops < maxExtractSymlinkHops; hops++ {
 		if s.kindOf(p) != tarSimSymlink {
 			return p
 		}

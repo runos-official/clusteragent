@@ -38,6 +38,23 @@ func symlinkChain(hops int) []tarEntry {
 	return entries
 }
 
+// dirLinkChain returns a chain of `hops` symlinks to a real directory, and a
+// file that the archive writes through the first of them (FCR 2665).
+func dirLinkChain(hops int) []tarEntry {
+	entries := []tarEntry{
+		{name: "Dockerfile", typeflag: tar.TypeReg, body: "FROM alpine"},
+		{name: "realdir", typeflag: tar.TypeDir},
+	}
+	for i := 1; i <= hops; i++ {
+		target := "realdir"
+		if i < hops {
+			target = fmt.Sprintf("l%d", i+1)
+		}
+		entries = append(entries, tarEntry{name: fmt.Sprintf("l%d", i), typeflag: tar.TypeSymlink, linkname: target})
+	}
+	return append(entries, tarEntry{name: "l1/x", typeflag: tar.TypeReg, body: "x"})
+}
+
 // TestDockerfileTargetParity is THE closure test for review findings 1311
 // and 1315: for every row, the pre-claim preflight (checkTarballContainment
 // + validateDockerfileTarget) and the post-claim build path (extractTarball
@@ -152,6 +169,33 @@ func TestDockerfileTargetParity(t *testing.T) {
 			name:       "C5 chain longer than the hop limit",
 			entries:    symlinkChain(11),
 			dockerfile: "sym1",
+			wantAccept: false,
+		},
+		{
+			name:       "a file through 11 links to a directory",
+			entries:    dirLinkChain(11),
+			dockerfile: "Dockerfile",
+			wantAccept: true,
+		},
+		{
+			name:       "a file through 40 links, the limit of the kernel",
+			entries:    dirLinkChain(40),
+			dockerfile: "Dockerfile",
+			wantAccept: true,
+		},
+		{
+			name:       "a file through 41 links",
+			entries:    dirLinkChain(41),
+			dockerfile: "Dockerfile",
+			wantAccept: false,
+		},
+		{
+			name: "a symlink with no target",
+			entries: []tarEntry{
+				{name: "Dockerfile", typeflag: tar.TypeReg, body: "FROM alpine"},
+				{name: "lk", typeflag: tar.TypeSymlink},
+			},
+			dockerfile: "Dockerfile",
 			wantAccept: false,
 		},
 		{

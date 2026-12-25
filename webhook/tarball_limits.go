@@ -273,9 +273,9 @@ func (l *tarDockerfileLookup) stat(relPath string) dockerfileEntry {
 // the tar headers. This does NOT replace extractTarball's own checks,
 // which stay as defence in depth for whatever reaches extraction anyway.
 //
-// It refuses three things directly, matching extraction's own explicit
-// guards: an entry name that escapes the destination, an absolute symlink
-// target, and a symlink target that escapes the destination. Both escape
+// It refuses four things directly, matching what extraction refuses: an
+// entry name that escapes the destination, an absolute symlink target, a
+// symlink target that escapes the destination, and a symlink with no target. Both escape
 // tests use tarEntryEscapes, which reproduces extraction's
 // filepath.Join arithmetic rather than re-cleaning the name, because
 // path.Clean discards a ".." that follows a leading "/" while the join
@@ -311,6 +311,10 @@ func checkTarballContainment(data []byte) error {
 			return fmt.Errorf("invalid file path in tarball: %s", hdr.Name)
 		}
 		if hdr.Typeflag == tar.TypeSymlink {
+			if hdr.Linkname == "" {
+				// Extraction cannot create a symlink to nothing.
+				return fmt.Errorf("symlink has no target: %s", hdr.Name)
+			}
 			if path.IsAbs(hdr.Linkname) {
 				return fmt.Errorf("symlink target is absolute: %s -> %s", hdr.Name, hdr.Linkname)
 			}

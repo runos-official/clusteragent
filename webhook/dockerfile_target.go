@@ -18,6 +18,12 @@ import (
 // this is generous headroom.
 const maxDockerfileSymlinkHops = 10
 
+// maxExtractSymlinkHops is how many symlinks the Linux kernel follows in one
+// path (MAXSYMLINKS). The simulator of the extraction uses it, because a lower
+// limit refuses an archive that the extraction writes. It says nothing about the
+// Dockerfile, which has the lower limit above.
+const maxExtractSymlinkHops = 40
+
 // dockerfileEntryKind is the one piece of shape resolveDockerfileTarget
 // needs about a path: whether it is there, and if so, what it is.
 type dockerfileEntryKind int
