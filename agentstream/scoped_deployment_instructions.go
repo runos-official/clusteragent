@@ -1,6 +1,7 @@
 package agentstream
 
 import (
+	"context"
 	"errors"
 	"log"
 
@@ -36,7 +37,7 @@ func handleScopedDeploymentInstruction(req *l2sec.ToClusterAgent, lt *Lifetime) 
 	if lt != CurrentLifetime() {
 		return true
 	}
-	if err := sendOnLifetime(lt, &l2sec.FromClusterAgent{Tag: req.Tag, Type: kind, JsonB64: body}); err != nil {
+	if err := sendOnLifetime(context.Background(), lt, &l2sec.FromClusterAgent{Tag: req.Tag, Type: kind, JsonB64: body}); err != nil {
 		log.Printf("Could not reply to scoped deployment instruction on its receiving stream: %v", err)
 	}
 	return true

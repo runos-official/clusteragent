@@ -453,7 +453,7 @@ func (sm *streamManager) listenForInstructions(stream grpc.BidiStreamingClient[l
 
 // runHeartbeat heartbeats on the stream it was started for until ctx ends or
 // three heartbeats in a row fail. It never sends on a later stream: every
-// send goes through sendOnLifetime(lt, ...), bound to lt.stream, never to
+// send goes through sendOnLifetime with lt, bound to lt.stream, never to
 // whatever agentstream.CurrentLifetime() happens to be at send time.
 func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime) error {
 	activeHeartbeats.Add(1)
@@ -475,7 +475,7 @@ func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime) error {
 		case <-ticker.C:
 			hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			// sendAndWait takes lt explicitly and sends through
-			// sendOnLifetime(lt, ...) - this stream's own Lifetime, never
+			// sendOnLifetime with it - this stream's own Lifetime, never
 			// "whatever is current" (review finding 1403: heartbeat used
 			// to bypass the liveness check sendOnLifetime now applies to
 			// every sender).
@@ -521,33 +521,19 @@ func SendToServer(msg *l2sec.FromClusterAgent) error {
 		return fmt.Errorf("stream not initialized")
 	}
 
-	return sendOnLifetime(lt, msg)
+	return sendOnLifetime(context.Background(), lt, msg)
 }
 
-// sendMu serializes every Send call on the stream. gRPC does not allow
-// concurrent Send calls on the same ClientStream; the heartbeat ticker and
-// any instruction reply or outbound request (including a deployment stage
-// recheck) otherwise race here with no ordering guarantee (review finding
-// 1077). The agent has exactly one active bidi stream at a time - a
-// reconnect replaces currentLifetime wholesale - so one mutex for the whole
-// package is the stream's own serialization point.
-var sendMu sync.Mutex
-
-// sendOnLifetime sends msg on lt's own stream (L2 send), the single path
-// every sender uses now - SendToServer, the heartbeat (review finding
-// 1403: it used to call stream.Send directly, bypassing any liveness
-// check), and sendAndWait's registered request alike.
+// sendOnLifetime sends msg on lt's own stream. It is the single path of every
+// sender: SendToServer, the heartbeat and each request that waits for a reply.
 //
-// It checks Live() twice: once before contending for sendMu (a cheap, not
-// strictly necessary short-circuit), and again immediately after
-// acquiring it (review finding 1403: "check the lifetime after waiting
-// for send serialization"). A send queued behind another writer can have
-// its Lifetime end while it waits for the mutex; without the second
-// check, it would still transmit on a now-dead stream once its turn
-// comes. Checking Live() and calling Send() while still holding sendMu
-// closes that gap: nothing between "lt is live" and "the bytes are on the
-// wire" can un-live it, because end() never blocks on sendMu itself.
-func sendOnLifetime(lt *Lifetime, msg *l2sec.FromClusterAgent) error {
+// One send at a time is on the stream (Lifetime.sendGate). A send that waits
+// for its turn stops when ctx ends or when the stream ends, and then nothing is
+// sent. Both are checked again after the wait, because the turn can come at the
+// same moment. A Send that gRPC flow control holds up cannot be cancelled on
+// its own: it keeps the turn until the stream ends, so no other send runs
+// beside it.
+func sendOnLifetime(ctx context.Context, lt *Lifetime, msg *l2sec.FromClusterAgent) error {
 	if !lt.Live() {
 		return fmt.Errorf("stream not initialized")
 	}
@@ -556,18 +542,34 @@ func sendOnLifetime(lt *Lifetime, msg *l2sec.FromClusterAgent) error {
 		msg.Tag = uuid.New().String()
 	}
 
-	sendMu.Lock()
-	defer sendMu.Unlock()
-	if !lt.Live() {
-		return fmt.Errorf("control stream disconnected before this send could be serialized")
+	select {
+	case lt.sendGate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-lt.done:
+		return errEndedBeforeSend
 	}
-	err := lt.stream.Send(msg)
-	if err != nil {
+	if err := sendInTurn(ctx, lt, msg); err != nil {
 		log.Printf("Error sending message to server: %v", err)
 		return err
 	}
 	log.Printf("Sent message to server type:%s tag:%s", msg.Type, msg.Tag)
 	return nil
+}
+
+var errEndedBeforeSend = errors.New("control stream disconnected before this send could be serialized")
+
+// sendInTurn runs with the turn of lt held and gives it back, also after a
+// panic in Send, which the caller of an instruction recovers.
+func sendInTurn(ctx context.Context, lt *Lifetime, msg *l2sec.FromClusterAgent) error {
+	defer func() { <-lt.sendGate }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !lt.Live() {
+		return errEndedBeforeSend
+	}
+	return lt.stream.Send(msg)
 }
 
 func validateUUID(id string) (uuid.UUID, error) {
@@ -723,7 +725,7 @@ func sendAndWaitOnCurrent(ctx context.Context, msg *l2sec.FromClusterAgent) (*l2
 // returns lt itself once the reply is accepted, still live: the one
 // Lifetime carried through selection, registration, transport send,
 // receive dispatch, and waiter lookup, with no resampling at any step.
-func sendAndWait(ctx context.Context, lt *Lifetime, send func(*Lifetime, *l2sec.FromClusterAgent) error, msg *l2sec.FromClusterAgent) (*l2sec.ToClusterAgent, *Lifetime, error) {
+func sendAndWait(ctx context.Context, lt *Lifetime, send func(context.Context, *Lifetime, *l2sec.FromClusterAgent) error, msg *l2sec.FromClusterAgent) (*l2sec.ToClusterAgent, *Lifetime, error) {
 	tagID := uuid.New()
 	msg.Tag = tagID.String()
 
@@ -731,17 +733,14 @@ func sendAndWait(ctx context.Context, lt *Lifetime, send func(*Lifetime, *l2sec.
 	lt.pending.Store(tagID.String(), responseChan)
 	defer lt.pending.Delete(tagID.String())
 
-	// Review finding 1077: send used to run synchronously and unbounded by
-	// ctx. gRPC flow control can stall stream.Send past any caller deadline
-	// (RequestStageRecheck's five-second ceiling included), so a stalled
-	// sender used to block the whole call well past its own timeout. Run it
-	// in a goroutine and race it against ctx here too, not only in the
-	// reply wait below, so a bounded deadline is actually bounded. If ctx
-	// wins, the deferred lt.pending.Delete above still runs and the send
-	// goroutine, if it later succeeds, writes into sendDone with nobody
-	// left to read it - a harmless buffered write, not a leak.
+	// Review finding 1077: gRPC flow control can stall stream.Send past any
+	// caller deadline (RequestStageRecheck's five-second ceiling included). Run
+	// the send in a goroutine and race it against ctx here too, not only in the
+	// reply wait below. When ctx wins, a send that still waits for its turn
+	// stops with it, so only the one send that is on the stream can outlive
+	// its call. sendDone has room for its result, which nobody reads then.
 	sendDone := make(chan error, 1)
-	go func() { sendDone <- send(lt, msg) }()
+	go func() { sendDone <- send(ctx, lt, msg) }()
 
 	select {
 	case err := <-sendDone:
@@ -750,12 +749,19 @@ func sendAndWait(ctx context.Context, lt *Lifetime, send func(*Lifetime, *l2sec.
 		}
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
+	case <-lt.done:
+		return nil, nil, fmt.Errorf("control stream disconnected while the message was sent")
 	}
 
 	select {
 	case response, ok := <-responseChan:
 		if !ok {
 			return nil, nil, fmt.Errorf("response channel was closed unexpectedly")
+		}
+		// A select with both cases ready picks one at random, so a reply can be
+		// read here after the caller's deadline. The request is over then.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
 		// L3: a reply already buffered for this tag (agent.go's
 		// handleInstruction writes it into this capacity-one channel and

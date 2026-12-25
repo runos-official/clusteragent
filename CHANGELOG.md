@@ -16,6 +16,10 @@ missing). `## Unreleased` is not a section that the release can cut.
 - A reply that arrived at the moment the control stream closed could write to
   a waiter that was already closed. The agent caught the panic, but logged a
   stack trace and sent a stray error.
+- A message that waits behind a stalled one is no longer sent after its deadline
+  or on a stream that ended, and a stalled stream no longer holds up the stream
+  that replaces it. A reply that comes after the deadline of its request is
+  refused.
 - The download of a stored source archive no longer uses up its single-use token
   when the cluster API fails before the download starts.
 - The read-only role of the assistant no longer has `nodes/proxy`, which

@@ -44,11 +44,19 @@ type Lifetime struct {
 	// replyMu keeps a reply from being written to a waiter that drainPending
 	// closes at the same moment: a send on a closed channel panics.
 	replyMu sync.Mutex
+	// sendGate has room for one value: the send that is on the stream now. gRPC
+	// does not allow concurrent Send calls on one ClientStream. It is a channel
+	// and not a mutex, so a send that waits can stop at its deadline or when
+	// done closes. It belongs to this stream, so a stalled send never holds up
+	// the stream that replaces it.
+	sendGate chan struct{}
+	done     chan struct{} // closed by end
+	endOnce  sync.Once
 }
 
 // newLifetime returns a Lifetime that is live for stream.
 func newLifetime(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.ToClusterAgent]) *Lifetime {
-	lt := &Lifetime{stream: stream}
+	lt := &Lifetime{stream: stream, sendGate: make(chan struct{}, 1), done: make(chan struct{})}
 	lt.live.Store(true)
 	return lt
 }
@@ -59,6 +67,7 @@ func newLifetime(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.T
 // to coordinate who calls it first.
 func (lt *Lifetime) end() {
 	lt.live.Store(false)
+	lt.endOnce.Do(func() { close(lt.done) })
 }
 
 // deliverReply hands a reply to the waiter registered under tag. It reports
@@ -129,8 +138,10 @@ func StreamConnected() bool {
 // never builds a Lifetime this way - the only Lifetime production code
 // uses is the one runStream creates for a concrete connected stream.
 func NewTestLifetime(live bool) *Lifetime {
-	lt := &Lifetime{}
-	lt.live.Store(live)
+	lt := newLifetime(nil)
+	if !live {
+		lt.end()
+	}
 	return lt
 }
 

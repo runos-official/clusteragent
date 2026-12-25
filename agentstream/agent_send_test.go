@@ -29,7 +29,7 @@ func TestSendAndWait_SendPhaseBoundedByContext(t *testing.T) {
 	blockUntil := make(chan struct{})
 	t.Cleanup(func() { close(blockUntil) }) // let the leaked goroutine finish so it doesn't outlive the test
 
-	slowSend := func(*Lifetime, *l2sec.FromClusterAgent) error {
+	slowSend := func(context.Context, *Lifetime, *l2sec.FromClusterAgent) error {
 		<-blockUntil
 		return nil
 	}
@@ -63,7 +63,7 @@ func TestSendAndWait_WaitPhaseBoundedByContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 
-	_, _, err := sendAndWait(ctx, lt, func(*Lifetime, *l2sec.FromClusterAgent) error { return nil }, &l2sec.FromClusterAgent{Type: "TEST"})
+	_, _, err := sendAndWait(ctx, lt, func(context.Context, *Lifetime, *l2sec.FromClusterAgent) error { return nil }, &l2sec.FromClusterAgent{Type: "TEST"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 	}
@@ -82,7 +82,7 @@ func TestSendAndWait_ConcurrentCallsResolveIndependently(t *testing.T) {
 
 	// The fake send immediately "delivers" a reply correlated to msg.Tag,
 	// the same way the real stream dispatcher resolves a reply by tag.
-	fakeSend := func(lt *Lifetime, msg *l2sec.FromClusterAgent) error {
+	fakeSend := func(_ context.Context, lt *Lifetime, msg *l2sec.FromClusterAgent) error {
 		if v, ok := lt.pending.Load(msg.Tag); ok {
 			ch := v.(chan *l2sec.ToClusterAgent)
 			ch <- &l2sec.ToClusterAgent{Tag: msg.Tag, Type: "ECHO:" + msg.Type}
@@ -127,7 +127,7 @@ func TestSendAndWait_RefusesReplyAfterLifetimeEnded(t *testing.T) {
 	// sendAndWait's own select can read it - ends the Lifetime it was sent
 	// on. This models a disconnect detected while the reply is already
 	// sitting in the buffered channel.
-	fakeSend := func(lt *Lifetime, msg *l2sec.FromClusterAgent) error {
+	fakeSend := func(_ context.Context, lt *Lifetime, msg *l2sec.FromClusterAgent) error {
 		if v, ok := lt.pending.Load(msg.Tag); ok {
 			ch := v.(chan *l2sec.ToClusterAgent)
 			ch <- &l2sec.ToClusterAgent{Tag: msg.Tag, Type: "ECHO:" + msg.Type}
@@ -146,35 +146,33 @@ func TestSendAndWait_RefusesReplyAfterLifetimeEnded(t *testing.T) {
 }
 
 // TestSendOnLifetime_RefusesWhenEndedWhileQueuedForSend pins review finding
-// 1403's "check the lifetime after waiting for send serialization": a send
-// that is queued behind sendMu (another writer holds it) must not transmit
-// once its turn comes if its Lifetime ended while it was waiting. Checking
-// Live() only before contending for the mutex is not enough - holding
-// sendMu directly from the test (white-box, same package) proves the
-// second, post-acquire check is load-bearing: the queued call's own FIRST
-// check passes (the Lifetime is still live when it starts), it blocks on
-// the mutex, and only then does the Lifetime end.
+// 1403: a send that waits for its turn (another writer holds the send gate) must
+// not transmit when its Lifetime ended while it was waiting. The queued call's
+// first check passes, because the Lifetime is still live when it starts. Then
+// the end of the Lifetime normally wakes it (lt.done). The check in sendInTurn
+// covers the moment in which the turn and the end come together. No test forces
+// that moment.
 func TestSendOnLifetime_RefusesWhenEndedWhileQueuedForSend(t *testing.T) {
 	fake := &fakeBidiStream{}
 	lt := newLifetime(fake)
 
-	sendMu.Lock() // simulate another sender already in flight, holding the serialization point
+	lt.sendGate <- struct{}{} // simulate another sender already in flight, holding the serialization point
 	started := make(chan struct{})
 	errCh := make(chan error, 1)
 	go func() {
 		close(started)
-		errCh <- sendOnLifetime(lt, &l2sec.FromClusterAgent{Type: "QUEUED"})
+		errCh <- sendOnLifetime(context.Background(), lt, &l2sec.FromClusterAgent{Type: "QUEUED"})
 	}()
 	<-started
-	time.Sleep(20 * time.Millisecond) // let the goroutine's first check pass and reach the blocking sendMu.Lock()
+	time.Sleep(20 * time.Millisecond) // let the goroutine's first check pass and wait for its turn
 
-	lt.end() // the Lifetime ends while that send is queued behind sendMu, not before it even started
+	lt.end() // the Lifetime ends while that send is queued behind the gate, not before it even started
 
-	sendMu.Unlock() // release the queued send to its post-acquire check
+	<-lt.sendGate // give the turn back
 
 	err := <-errCh
 	if err == nil {
-		t.Fatal("expected a refusal: the Lifetime ended while this send was queued for the mutex")
+		t.Fatal("expected a refusal: the Lifetime ended while this send was queued for its turn")
 	}
 	if fake.inFlight.Load() != 0 {
 		t.Error("the queued send must never have reached Send() on an ended Lifetime")
