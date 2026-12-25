@@ -253,6 +253,26 @@ func TestCreateCLIDeployToken_HarborOsidPresenceMatrix(t *testing.T) {
 			wantCalled:  false,
 		},
 		{
+			// The typed decode takes these names too (FCR 2521).
+			name:        "null under another letter case is refused",
+			rawJSON:     `{"purpose":"build_image","repo":"fixture-repo","tags":["latest"],"HarborOsid":null}`,
+			wantSuccess: false,
+			wantCalled:  false,
+		},
+		{
+			name:        "an empty string under another letter case is refused",
+			rawJSON:     `{"purpose":"build_image","repo":"fixture-repo","tags":["latest"],"harborOSID":""}`,
+			wantSuccess: false,
+			wantCalled:  false,
+		},
+		{
+			name:        "a valid identity under another letter case is stored",
+			rawJSON:     `{"purpose":"build_image","repo":"fixture-repo","tags":["latest"],"harborOSID":"harbor-locked-1"}`,
+			wantSuccess: true,
+			wantCalled:  true,
+			wantOsid:    "harbor-locked-1",
+		},
+		{
 			name:        "a valid present identity is accepted and stored",
 			rawJSON:     `{"purpose":"build_image","repo":"fixture-repo","tags":["latest"],"harborOsid":"harbor-locked-1"}`,
 			wantSuccess: true,

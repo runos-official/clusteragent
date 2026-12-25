@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/runos-official/clusteragent/commons"
@@ -270,17 +271,20 @@ func harborOsidPresence(jsonB64 string) (present bool, err error) {
 	if err := commons.JsonB64Decode(jsonB64, &fields); err != nil {
 		return false, err
 	}
-	raw, ok := fields["harborOsid"]
-	if !ok {
-		return false, nil
+	for name, raw := range fields {
+		// The typed decode takes a field name in any letter case.
+		if !strings.EqualFold(name, "harborOsid") {
+			continue
+		}
+		present = true
+		// Confirm the present value actually decodes as a string or null; any
+		// other JSON type is a malformed request, not a legacy omission.
+		var v *string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return true, err
+		}
 	}
-	// Confirm the present value actually decodes as a string or null; any
-	// other JSON type is a malformed request, not a legacy omission.
-	var v *string
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return true, err
-	}
-	return true, nil
+	return present, nil
 }
 
 func requestAuthorizationClassification(req CreateCLIDeployTokenRequest) (string, error) {
