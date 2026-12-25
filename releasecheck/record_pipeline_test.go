@@ -102,6 +102,34 @@ func TestCandidatePipelineRecordsOnTheTargetBranch(t *testing.T) {
 	}
 }
 
+// The chart names no image version of its own. A default that floats would change the agent of a
+// cluster at a pod restart.
+func TestTheChartHasNoDefaultImageTag(t *testing.T) {
+	chart := filepath.Join("..", "dns01", "deploy")
+	raw, err := os.ReadFile(filepath.Join(chart, "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Image struct {
+			Tag *string `yaml:"tag"`
+		} `yaml:"image"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	if values.Image.Tag == nil || *values.Image.Tag != "" {
+		t.Errorf("values.yaml must hold an empty image.tag, so that an install without a version stops")
+	}
+	template, err := os.ReadFile(filepath.Join(chart, "templates", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`image: "\{\{ \.Values\.image\.repository \}\}:\{\{ required "[^"]+" \.Values\.image\.tag \}\}"`).Match(template) {
+		t.Error("the deployment template must require image.tag")
+	}
+}
+
 // The record script is tested against a local bare repository standing in for origin.
 func TestRecordScript(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ required "set image.tag to the version of the cluster agent, for example --set image.tag=1.4.1" .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           # Container-level hardening kept conservative for the same reason:
           # drop all capabilities and forbid privilege escalation, but leave

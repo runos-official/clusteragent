@@ -37,6 +37,9 @@ missing). `## Unreleased` is not a section that the release can cut.
   waits for the daily check, as before.
 - A scoped upload token whose authorization expires at a fraction finer than a
   microsecond works. Before, the agent created it and then refused every use.
+- The Helm chart has no default image tag. An install without `image.tag` stops and
+  names the setting. Before, it used `latest`, so a pod restart could change the
+  version. The published manifest names its version, as before.
 
 ### Security
 
