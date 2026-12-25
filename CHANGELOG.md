@@ -35,6 +35,8 @@ missing). `## Unreleased` is not a section that the release can cut.
   came a day later, and the old certificate could end first. A renewed
   certificate that could not be stored is written again each minute. A clear refusal
   waits for the daily check, as before.
+- A scoped upload token whose authorization expires at a fraction finer than a
+  microsecond works. Before, the agent created it and then refused every use.
 
 ### Security
 

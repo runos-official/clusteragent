@@ -155,7 +155,7 @@ func CreateScopedUploadToken(token, osid, cliUploadID, dockerfile string, buildA
 		DeployConfig:                osid + ":" + cliUploadID,
 		Dockerfile:                  dockerfile,
 		BuildArgs:                   buildArgsJSON,
-		ExpiresAt:                   expiresAt,
+		ExpiresAt:                   storedExpiry(expiresAt),
 		Purpose:                     scopedUploadPurpose,
 		AuthorizationClassification: AuthorizationScoped,
 		AuthorizationBindingVersion: scopedUploadStorageVersion,

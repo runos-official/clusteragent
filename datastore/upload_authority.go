@@ -202,7 +202,9 @@ func ValidateUploadAuthorityBinding(binding UploadAuthorityBinding, target Uploa
 	if expiresAt.After(createdAt.Add(time.Hour)) {
 		return fmt.Errorf("authorization binding expiry exceeds one hour")
 	}
-	if tokenExpiresAt.IsZero() || !tokenExpiresAt.Equal(expiresAt) {
+	// The token expiry comes from a column with microseconds, the binding text
+	// can hold nanoseconds.
+	if tokenExpiresAt.IsZero() || !storedExpiry(tokenExpiresAt).Equal(storedExpiry(expiresAt)) {
 		return fmt.Errorf("token expiry must equal authorization binding expiry")
 	}
 	if err := binding.MatchTarget(target); err != nil {
@@ -216,6 +218,12 @@ func ValidateUploadAuthorityBinding(binding UploadAuthorityBinding, target Uploa
 		return fmt.Errorf("authorization binding contains a bearer secret")
 	}
 	return nil
+}
+
+// storedExpiry returns t with the precision that PostgreSQL keeps. It cuts and
+// never rounds up, so a stored expiry is not later than the given one.
+func storedExpiry(t time.Time) time.Time {
+	return t.Truncate(time.Microsecond)
 }
 
 func validateCredentialReference(ref CredentialReference) error {
