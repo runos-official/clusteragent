@@ -101,11 +101,12 @@ jobs:
         id: notes
         run: |
           VERSION="${GITHUB_REF_NAME}"
-          NOTES=$(awk "
-            /^## ${VERSION}/ { found=1; next }
-            found && /^## /  { exit }
-            found            { print }
-          " CHANGELOG.md | awk 'NF{p=1} p')
+          # Print the section of exactly this version. v1.4.0-rc.1 is not a part of
+          # v1.4.0, and v1.4.0-rc.10 is not v1.4.0-rc.1.
+          NOTES=$(awk -v version="$VERSION" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found
+          ' CHANGELOG.md | awk 'NF{p=1} p')
           if [ -z "$NOTES" ]; then
             echo "found=false" >> "$GITHUB_OUTPUT"
           else

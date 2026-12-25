@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,6 +170,77 @@ func TestChangelogSectionsCheck(t *testing.T) {
 	}
 	if !strings.Contains(string(ci), "run: bash scripts/changelog-sections.sh CHANGELOG.md") {
 		t.Error("CI does not run the changelog check")
+	}
+}
+
+// The release notes are the text of exactly the tagged version. The test runs the step of the
+// workflow itself.
+func TestReleaseNotesHoldTheTaggedVersionOnly(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID  string `yaml:"id"`
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	var step string
+	for _, job := range workflow.Jobs {
+		for _, s := range job.Steps {
+			if s.ID == "notes" {
+				step = s.Run
+			}
+		}
+	}
+	if step == "" {
+		t.Fatal("release.yml has no step with the id notes")
+	}
+	const final, first, tenth = "## v1.4.0\n\n- Final note.\n\n", "## v1.4.0-rc.1\n\n- First note.\n\n", "## v1.4.0-rc.10\n\n- Tenth note.\n\n"
+	for _, tc := range []struct {
+		name, text, version, want string
+	}{
+		{"final above its candidates", final + tenth + first, "v1.4.0", "- Final note."},
+		{"final below its candidates", tenth + first + final, "v1.4.0", "- Final note."},
+		{"candidate 1 below candidate 10", final + tenth + first, "v1.4.0-rc.1", "- First note."},
+		{"candidate 10", final + tenth + first, "v1.4.0-rc.10", "- Tenth note."},
+		{"last section", final + "## v1.3.0 (old)\n\n- Old.\n", "v1.3.0", "- Old."},
+		{"no section of its own", first, "v1.4.0", ""},
+		{"an empty section", "## v1.4.0\n\n" + first, "v1.4.0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte("# Changelog\n\n"+tc.text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(dir, "output")
+			cmd := exec.Command("bash", "-eo", "pipefail", "-c", step)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tc.version, "GITHUB_OUTPUT="+output)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the step failed: %v\n%s", err, out)
+			}
+			found, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := strings.TrimSpace(string(found)), "found="+strconv.FormatBool(tc.want != ""); got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+			notes, err := os.ReadFile(filepath.Join(dir, "release_notes.txt"))
+			if err != nil && tc.want != "" {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(notes)); got != tc.want {
+				t.Errorf("notes = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
