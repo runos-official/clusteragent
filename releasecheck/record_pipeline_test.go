@@ -130,6 +130,48 @@ func TestTheChartHasNoDefaultImageTag(t *testing.T) {
 	}
 }
 
+// Every section of the changelog needs text, also the one of a candidate: its release prints it.
+func TestChangelogSectionsCheck(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join("..", "scripts", "changelog-sections.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const final, candidate = "## v1.4.0\n\n- Final note.\n\n", "## v1.4.0-rc.1\n\n- Candidate note.\n\n"
+	for _, tc := range []struct {
+		name, text, missing string
+	}{
+		{name: "both have text", text: "# Changelog\n\n" + final + candidate + "## v1.3.0\n\n- Old.\n"},
+		{name: "empty candidate", text: "# Changelog\n\n" + final + "## v1.4.0-rc.1\n\n## v1.3.0\n\n- Old.\n", missing: "v1.4.0-rc.1"},
+		{name: "empty final", text: "# Changelog\n\n## v1.4.0\n\n" + candidate + "## v1.3.0\n\n- Old.\n", missing: "v1.4.0"},
+		{name: "empty last section", text: "# Changelog\n\n" + final + "## v1.3.0\n", missing: "v1.3.0"},
+		{name: "no section", text: "# Changelog\n", missing: "no version section"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "CHANGELOG.md")
+			if err := os.WriteFile(file, []byte(tc.text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("bash", script, file).CombinedOutput()
+			if (err != nil) != (tc.missing != "") {
+				t.Fatalf("error = %v\n%s", err, out)
+			}
+			if tc.missing != "" && !regexp.MustCompile(`(?m)^FAIL: .*`+regexp.QuoteMeta(tc.missing)+`$`).Match(out) {
+				t.Fatalf("the output does not name %s:\n%s", tc.missing, out)
+			}
+		})
+	}
+	if out, err := exec.Command("bash", script, filepath.Join("..", "CHANGELOG.md")).CombinedOutput(); err != nil {
+		t.Errorf("the changelog of this repository: %v\n%s", err, out)
+	}
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ci), "run: bash scripts/changelog-sections.sh CHANGELOG.md") {
+		t.Error("CI does not run the changelog check")
+	}
+}
+
 // The record script is tested against a local bare repository standing in for origin.
 func TestRecordScript(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

@@ -69,23 +69,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Verify changelog entries are extractable
-        run: |
-          versions=$(grep -oP '^## \Kv\d+\.\d+\.\d+' CHANGELOG.md || true)
-          if [ -z "$versions" ]; then
-            echo "No version entries found in CHANGELOG.md"
-            exit 0
-          fi
-          failed=0
-          for version in $versions; do
-            notes=$(awk "/^## ${version}/ { found=1; next } found && /^## / { exit } found { print }" CHANGELOG.md | awk 'NF{p=1} p')
-            if [ -z "$notes" ]; then
-              echo "FAIL: No content extracted for ${version}"
-              failed=1
-            else
-              echo "OK: ${version} — $(echo "$notes" | wc -l | tr -d ' ') lines"
-            fi
-          done
-          [ "$failed" -eq 0 ]
+        run: bash scripts/changelog-sections.sh CHANGELOG.md
 
   image:
     name: Image build (linux/amd64)
