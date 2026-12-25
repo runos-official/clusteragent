@@ -3,6 +3,7 @@ package webhook
 import (
 	"archive/tar"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -501,7 +502,12 @@ func TestDockerfileTargetParity(t *testing.T) {
 				preflightErr = validateDockerfileTarget(data, tc.dockerfile)
 			}
 
-			dest := t.TempDir()
+			// The kernel counts the links of the whole path, so none comes from
+			// the temporary folder (on a Mac /var is a symlink).
+			dest, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			buildErr := extractTarball(data, dest)
 			if buildErr == nil {
 				_, _, buildErr = splitTarballDockerfile(dest, tc.dockerfile)
