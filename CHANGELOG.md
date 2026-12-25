@@ -20,6 +20,9 @@ missing). `## Unreleased` is not a section that the release can cut.
   or on a stream that ended, and a stalled stream no longer holds up the stream
   that replaces it. A reply that comes after the deadline of its request is
   refused.
+- A deployment from a repository on `github.com` asks for that name before the
+  DNS search domains of the pod. A search domain whose DNS server answers with an
+  error no longer stops the clone. Other hosts keep the DNS settings of the pod.
 - The download of a stored source archive no longer uses up its single-use token
   when the cluster API fails before the download starts.
 - The read-only role of the assistant no longer has `nodes/proxy`, which

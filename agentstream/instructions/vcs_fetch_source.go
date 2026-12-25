@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -328,6 +329,12 @@ func VcsFetchSource(jsonB64 string) (string, string, error) {
 	})
 }
 
+// isPublicGitHub reports whether repoURL names https://github.com itself.
+func isPublicGitHub(repoURL string) bool {
+	u, err := url.Parse(repoURL)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "github.com")
+}
+
 // gitFetchSHA performs the three-step shallow checkout used for VCS deploys.
 // Errors are returned with stderr included so conductor surfaces actionable
 // messages rather than `exit status 128`.
@@ -342,18 +349,28 @@ func gitFetchSHA(authedURL, sha, workdir string) error {
 		{"git", "-C", workdir, "checkout", sha, "--"},
 	}
 
+	env := append(os.Environ(),
+		// Disable interactive prompts; if creds in the URL fail we want
+		// a fast hard error, not a hung process waiting on stdin.
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=/bin/true",
+	)
+	// The pod tries each DNS search domain before the name itself. One domain
+	// whose DNS server answers with an error ends the lookup there, and git
+	// says that it cannot resolve github.com. With this option git asks for the
+	// name first. A private host can need the search domains, and an option
+	// that the pod has already stays.
+	if isPublicGitHub(authedURL) && os.Getenv("RES_OPTIONS") == "" {
+		env = append(env, "RES_OPTIONS=ndots:1")
+	}
+
 	for _, args := range steps {
 		// Each git step gets its own timeout via CommandContext so a hung
 		// network op (slow/unreachable remote that accepts the TCP connection
 		// then stalls) is killed instead of pinning the worker forever.
 		ctx, cancel := context.WithTimeout(context.Background(), gitStepTimeout)
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Env = append(os.Environ(),
-			// Disable interactive prompts; if creds in the URL fail we want
-			// a fast hard error, not a hung process waiting on stdin.
-			"GIT_TERMINAL_PROMPT=0",
-			"GIT_ASKPASS=/bin/true",
-		)
+		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
