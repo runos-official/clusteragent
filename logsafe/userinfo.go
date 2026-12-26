@@ -43,7 +43,8 @@ func replaceUserInfo(text, with string, dropQuery bool) string {
 		at := from + strings.LastIndexByte(authority, '@')
 		plain := at >= from // the user info has a clear end
 		user, tail, colon := strings.Cut(authority, ":")
-		password := colon && (tail == "" || strings.Trim(tail, "0123456789") != "")
+		// Behind a host, digits are a port. Behind an empty name they are a password.
+		password := colon && (user == "" || tail == "" || strings.Trim(tail, "0123456789") != "")
 		if password || (!plain && !isHost(user)) {
 			at = last
 			goesOn := password && !startsWithPort(tail) || end < len(text) && text[end] == '\\'

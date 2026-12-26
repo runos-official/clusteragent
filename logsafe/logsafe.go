@@ -62,6 +62,9 @@ func bareURL(raw string) string {
 	scheme, rest, _ := strings.Cut(raw, "://")
 	authority, path, hasPath := strings.Cut(rest, "/")
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		if strings.ContainsAny(authority[:at], "?#") {
+			return scheme + "://***" // the text behind the @ can belong to the query
+		}
 		authority = authority[at+1:]
 	}
 	if hasPath {

@@ -91,6 +91,7 @@ func TestMaskUserInfo(t *testing.T) {
 		{"variable as scheme", "RUN fetch ${PROTO}://u:Pw9x@b.example.test/x", "RUN fetch ${PROTO}://***@b.example.test/x"},
 		{"name with a slash", "https://t0/ken==@git.example.test/x", "https://***@git.example.test/x"},
 		{"name with a domain", `https://CORP\user:Pw9x@git.example.test/x`, "https://***@git.example.test/x"},
+		{"empty name and digits", "redis://:12/Pw9x@c.example.test and redis://:12?Pw9x@c.example.test/0", "redis://***@c.example.test and redis://***@c.example.test/0"},
 		{"quote", `https://u:Pw"9@x@git.example.test/x "end"`, `https://***@git.example.test/x "end"`},
 		{"blank", "https://u:Pw 9x@git.example.test/x end", "https://***@git.example.test/x end"},
 	} {
@@ -115,6 +116,7 @@ func TestMaskUserInfoLeavesTheRest(t *testing.T) {
 		`{"registry":"http://localhost:4873","name":"@scope/name"}`,
 		"dial tcp://192.0.2.1:1234: connection refused, ask ops@example.test",
 		"open http://[::1]:80 or ask ops@example.test",
+		"listen on http://:8080 or ask ops@example.test",
 		"nats://a:4222,nats://b:4222 connected, ask ops@example.test",
 		"https://u:Pw\nops@example.test",
 	} {
@@ -127,6 +129,8 @@ func TestMaskUserInfoLeavesTheRest(t *testing.T) {
 func TestErrorShowsNoPartOfAQuery(t *testing.T) {
 	for _, text := range []string{
 		"get https://web/a?code=se@" + canary,
+		"get https://a.example.com?code=se@" + canary,
+		"get https://a.example.com:443#se@" + canary,
 		"get https://u:p@api.example.com/a?code=se@" + canary,
 		"get https://u:p@api.example.com/a#se@" + canary,
 		"get https://u:Pw?9@api.example.com/a?code=se@" + canary,
