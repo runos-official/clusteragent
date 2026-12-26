@@ -30,7 +30,7 @@ func Error(err error) string {
 	if errors.As(err, &my) {
 		text = swap(text, my.Error(), fmt.Sprintf("mysql error %d", my.Number))
 	}
-	return urlRe.ReplaceAllStringFunc(text, bareURL)
+	return bareURLs(text)
 }
 
 // APIError is for a refused write. The answer of the API server can quote the
@@ -49,6 +49,11 @@ func swap(text, unsafe, safe string) string {
 		return safe
 	}
 	return strings.ReplaceAll(text, unsafe, safe)
+}
+
+// bareURLs is text without the user and the query of any URL in it.
+func bareURLs(text string) string {
+	return urlRe.ReplaceAllStringFunc(replaceUserInfo(text, "", true), bareURL)
 }
 
 var urlRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
@@ -75,7 +80,7 @@ func Writer(out io.Writer) io.Writer { return writer{out} }
 type writer struct{ out io.Writer }
 
 func (w writer) Write(line []byte) (int, error) {
-	if _, err := w.out.Write(urlRe.ReplaceAllFunc(line, func(raw []byte) []byte { return []byte(bareURL(string(raw))) })); err != nil {
+	if _, err := io.WriteString(w.out, bareURLs(string(line))); err != nil {
 		return 0, err
 	}
 	return len(line), nil

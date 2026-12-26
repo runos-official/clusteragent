@@ -17,6 +17,7 @@ import (
 //     host and path preserved so the log stays useful)
 //   - a single credential with no colon (protocol://token@host) is still
 //     redacted: everything before '@' becomes ***:***
+//   - every address of a line is redacted (the forms are tested in logsafe)
 //   - redaction works on a credential embedded mid-string (e.g. inside a
 //     buildctl --output arg), not only on a bare URL
 //   - text with no `protocol://...@` is returned byte-for-byte
@@ -48,6 +49,11 @@ func TestRedactURLCredentials(t *testing.T) {
 			"credential inside output arg",
 			"type=image,name=https://u:p@harbor/runos-apps/x:tag,push=true",
 			"type=image,name=https://***:***@harbor/runos-apps/x:tag,push=true",
+		},
+		{
+			"several addresses in one line",
+			"push https://u:p@harbor/a,https://u:p@harbor/b from https://u:p@git/c",
+			"push https://***:***@harbor/b from https://***:***@git/c",
 		},
 		// Preserved: no credentials -> unchanged.
 		{

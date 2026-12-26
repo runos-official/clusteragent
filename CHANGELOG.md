@@ -63,6 +63,7 @@ missing). `## Unreleased` is not a section that the release can cut.
 
 ### Security
 
+- The masking of sensitive values in the build log and the pod log is improved.
 - The agent builds with Go 1.26.12 instead of Go 1.26.11, and golang.org/x/net
   moves from v0.60.0 to v0.64.0 (GO-2026-7037, GO-2026-7039, GO-2026-7049,
   GO-2026-7051, GO-2026-7052).

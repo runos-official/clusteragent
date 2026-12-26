@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/runos-official/clusteragent/datastore"
+	"github.com/runos-official/clusteragent/logsafe"
 
 	"k8s.io/client-go/kubernetes"
 )
@@ -106,19 +107,10 @@ func imageOutputArg(pushRefs []string) string {
 	return fmt.Sprintf(`type=image,"name=%s",push=true`, strings.Join(pushRefs, ","))
 }
 
-// redactURLCredentials replaces username:password in URLs with ***:***
-func redactURLCredentials(urlStr string) string {
-	// Find the pattern protocol://username:password@host
-	if idx := strings.Index(urlStr, "://"); idx != -1 {
-		afterProtocol := urlStr[idx+3:]
-		if atIdx := strings.Index(afterProtocol, "@"); atIdx != -1 {
-			// Found credentials
-			protocol := urlStr[:idx+3]
-			hostAndPath := afterProtocol[atIdx:]
-			return protocol + "***:***" + hostAndPath
-		}
-	}
-	return urlStr
+// redactURLCredentials replaces the user info of every address in text with
+// ***:***
+func redactURLCredentials(text string) string {
+	return logsafe.MaskUserInfo(text, "***:***")
 }
 
 // argsForLog is the buildctl argument list without URL credentials and with the
