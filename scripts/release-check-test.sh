@@ -33,7 +33,9 @@ export GOWORK=off GOENV=off GO111MODULE=on GOPROXY=off GOFLAGS=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
       GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
       GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# No work of git in the background after a commit or a push: it would write into $T while this script removes it.
+printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n' >"$T/gitconfig"
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 
 # A gh stub first on PATH. The code-gates-only mode must never call gh. The stub is
 # signed in only while $T/gh-signed-in exists.

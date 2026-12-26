@@ -283,6 +283,8 @@ def untracked_file_is_caught() -> bool:
         run("git", "init", "-q")
         run("git", "config", "user.email", "t@example.invalid")
         run("git", "config", "user.name", "t")
+        # Else git does it in the background after the commit, in the folder that this test removes.
+        run("git", "config", "maintenance.auto", "false")
         with open(os.path.join(tmp, "tracked.txt"), "w", encoding="utf-8") as fh:
             fh.write("nothing to see\n")
         run("git", "add", "tracked.txt")

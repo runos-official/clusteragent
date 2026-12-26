@@ -24,7 +24,9 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
       GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
       GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# No work of git in the background after a commit or a push: it would write into $T while this script removes it.
+printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n' >"$T/gitconfig"
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 
 # fixture <name>: a bare origin with main at c1, dev at c2, deployed at c2, tag v1.0.0-rc.1 at c2,
 # and a working clone at $T/<name>/work. Echoes nothing; sets C1 and C2.
@@ -172,6 +174,13 @@ expect_eq "advance: a QA final succeeds" "$rc" "0"
 expect_eq "advance: a QA final leaves main alone" "$(origin_sha m main)" "$C1"
 expect_eq "advance: a QA final leaves the dev record alone" "$(origin_sha m deployed)" "$C2"
 expect_eq "advance: a QA final prints no main fact" "$(fact main_before)" ""
+
+# 13. After a commit or a push, git starts its maintenance as a program of its own, which goes on in the background. It
+# would write into the folder that this test removes at its end.
+fixture n
+( export GIT_TRACE="$T/trace"; cd "$T/n/seed" && echo four >f && git commit -q -am c4 && git push -q origin dev )
+expect_eq "git: the trace shows the side that receives the push" "$(grep -q receive-pack "$T/trace" && echo yes)" "yes"
+expect_eq "git: no maintenance in the background" "$(grep -cE 'git (maintenance|gc)' "$T/trace")" "0"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
