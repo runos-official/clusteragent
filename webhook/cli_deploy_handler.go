@@ -1035,10 +1035,10 @@ func extractTarball(data []byte, destDir string) error {
 				log.Printf("Warning: failed to set permissions on %s: %v", targetPath, err)
 			}
 		case tar.TypeSymlink:
-			// Reject absolute link targets outright (e.g. /etc/passwd): the
-			// contract is that every link stays inside the extracted tree.
-			if filepath.IsAbs(header.Linkname) {
-				return fmt.Errorf("symlink target is absolute: %s -> %s", header.Name, header.Linkname)
+			// Reject a missing target, and absolute ones outright (e.g. /etc/passwd):
+			// the contract is that every link stays inside the extracted tree.
+			if err := checkSymlinkTarget(header.Name, header.Linkname); err != nil {
+				return err
 			}
 			// Resolve the link target relative to the symlink's own directory
 			// and apply the SAME containment check used for regular files
