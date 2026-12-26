@@ -2,6 +2,7 @@ package instructions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	k8s "k8s.io/client-go/kubernetes"
 )
 
@@ -26,7 +28,9 @@ import (
 // the reader SA is the hard floor). The cluster agent (admin) only creates the
 // RBAC + pod and execs into it; the exec'd kubectl authenticates as the pod's
 // reader SA via the mounted token (tokenFile in the kubeconfig, so rotation is
-// handled). One shared pod per cluster, lazily spawned and idle-reaped.
+// handled). One shared pod per cluster, lazily spawned and idle-reaped. It names
+// its account as its controller, so it moves with the other pods when its node
+// is drained; the next read makes a new one elsewhere.
 const (
 	// Namespace the RunOS platform runs in. Redeclared here because the
 	// instructions package cannot import agentstream (import cycle), mirroring
@@ -42,6 +46,8 @@ const (
 	readerIdleTTL      = 15 * time.Minute
 	readerReadyTimeout = 90 * time.Second
 	readerReapInterval = 2 * time.Minute
+	readerPollInterval = 2 * time.Second
+	readerWatchTimeout = 30 * time.Second // one look of WatchReaderPod
 )
 
 // defaultReaderImage must contain both a `kubectl` binary and a `sleep` (to keep
@@ -58,7 +64,6 @@ func readerImage() string {
 var (
 	readerMu             sync.Mutex // serializes ensure + lastUsed access
 	readerLastUsed       time.Time
-	readerReaper         sync.Once
 	readerRBACReconciled bool // per-process guard: reconcile RBAC + kubeconfig once
 )
 
@@ -72,7 +77,6 @@ func ensureReaderExecPod(ctx context.Context, clientset k8s.Interface) error {
 	defer readerMu.Unlock()
 
 	readerLastUsed = time.Now()
-	readerReaper.Do(func() { go reapReaderPod(clientset) })
 
 	// Reconcile RBAC + kubeconfig once per agent process (not gated on the pod
 	// being absent), so a newer agent version's rule set / kubeconfig takes
@@ -89,20 +93,58 @@ func ensureReaderExecPod(ctx context.Context, clientset k8s.Interface) error {
 	}
 
 	pod, err := clientset.CoreV1().Pods(Namespace).Get(ctx, readerPod, metav1.GetOptions{})
-	if err == nil && pod.Status.Phase == corev1.PodRunning && podReady(pod) {
-		return nil
-	}
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("get reader pod: %w", err)
 	}
-
-	if apierrors.IsNotFound(err) {
-		if _, err := clientset.CoreV1().Pods(Namespace).Create(ctx, buildReaderPod(), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create reader pod: %w", err)
+	if err == nil {
+		if err := ownReaderPod(ctx, clientset, pod); err != nil {
+			log.Printf("reader-exec: %v", err) // the pod still works for this read
+		}
+		if readerPodUsable(pod) {
+			return nil
 		}
 	}
-
 	return waitReaderPodReady(ctx, clientset)
+}
+
+// readerPodUsable reports whether a read can run in the pod. A pod that is being
+// deleted, for example by a drain, is still Ready for a moment.
+func readerPodUsable(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp == nil && pod.Status.Phase == corev1.PodRunning && podReady(pod)
+}
+
+// readerPodOwner names the reader account as the controller of the pod. A drain
+// refuses a node with a pod that names no controller. The pod cannot work
+// without the account, and Kubernetes removes it together with the account.
+func readerPodOwner(ctx context.Context, clientset k8s.Interface) (metav1.OwnerReference, error) {
+	sa, err := clientset.CoreV1().ServiceAccounts(Namespace).Get(ctx, readerSA, metav1.GetOptions{})
+	if err != nil {
+		return metav1.OwnerReference{}, fmt.Errorf("get reader SA: %w", err)
+	}
+	return metav1.OwnerReference{APIVersion: "v1", Kind: "ServiceAccount", Name: sa.Name, UID: sa.UID, Controller: boolPtr(true)}, nil
+}
+
+// ownReaderPod gives a pod that an older agent made its controller, without a
+// restart of the pod.
+func ownReaderPod(ctx context.Context, clientset k8s.Interface, pod *corev1.Pod) error {
+	if metav1.GetControllerOf(pod) != nil || pod.DeletionTimestamp != nil {
+		return nil
+	}
+	owner, err := readerPodOwner(ctx, clientset)
+	if err != nil {
+		return err
+	}
+	// The UID makes the API server refuse the change for any other pod.
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"uid": pod.UID, "ownerReferences": append(pod.OwnerReferences, owner),
+	}})
+	if err != nil {
+		return err
+	}
+	if _, err := clientset.CoreV1().Pods(Namespace).Patch(ctx, readerPod, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("give the reader pod a controller: %w", err)
+	}
+	return nil
 }
 
 func podReady(pod *corev1.Pod) bool {
@@ -114,12 +156,29 @@ func podReady(pod *corev1.Pod) bool {
 	return false
 }
 
+// waitReaderPodReady waits until the pod is usable, and makes it when there is
+// none: at once, or after a pod that is being deleted has gone. A pod that has
+// ended never starts again, so it is deleted.
 func waitReaderPodReady(ctx context.Context, clientset k8s.Interface) error {
 	deadline := time.Now().Add(readerReadyTimeout)
 	for {
 		pod, err := clientset.CoreV1().Pods(Namespace).Get(ctx, readerPod, metav1.GetOptions{})
-		if err == nil && pod.Status.Phase == corev1.PodRunning && podReady(pod) {
+		if err == nil && readerPodUsable(pod) {
 			return nil
+		}
+		if err == nil && pod.DeletionTimestamp == nil && (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) {
+			if err := deleteReaderPod(ctx, clientset, pod); err != nil {
+				return err
+			}
+		}
+		if apierrors.IsNotFound(err) {
+			owner, err := readerPodOwner(ctx, clientset)
+			if err != nil {
+				return err
+			}
+			if _, err := clientset.CoreV1().Pods(Namespace).Create(ctx, buildReaderPod(owner), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create reader pod: %w", err)
+			}
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("reader-exec pod not ready within %s", readerReadyTimeout)
@@ -127,45 +186,80 @@ func waitReaderPodReady(ctx context.Context, clientset k8s.Interface) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		case <-time.After(readerPollInterval):
 		}
 	}
 }
 
 // WatchReaderPod looks after the shared reader pod from the start of the agent
-// until ctx ends. serving reports whether this agent answers the assistant.
-func WatchReaderPod(ctx context.Context, clientset k8s.Interface, serving func() bool) {}
-
-// reapReaderPod deletes the shared reader pod after it has been idle, so an
-// unused assistant leaves nothing running. RBAC + ConfigMap are cheap and kept.
-func reapReaderPod(clientset k8s.Interface) {
+// until ctx ends, so a pod that an earlier agent process left behind goes too.
+// It gives a pod without a controller its controller, and deletes the pod after
+// its idle time. RBAC + ConfigMap are cheap and kept. serving reports whether
+// this agent answers the assistant: during a rolling update a second agent does
+// not see the reads, so for it the idle time does not run.
+func WatchReaderPod(ctx context.Context, clientset k8s.Interface, serving func() bool) {
+	readerMu.Lock()
+	if readerLastUsed.IsZero() {
+		readerLastUsed = time.Now() // the last read before this process is not known
+	}
+	readerMu.Unlock()
 	ticker := time.NewTicker(readerReapInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		readerMu.Lock()
-		idle := time.Since(readerLastUsed)
-		readerMu.Unlock()
-		if idle < readerIdleTTL {
-			continue
+	for {
+		if err := watchReaderPodOnce(ctx, clientset, serving()); err != nil {
+			log.Printf("reader-exec: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := clientset.CoreV1().Pods(Namespace).Delete(ctx, readerPod, metav1.DeleteOptions{})
-		cancel()
-		if err != nil && !apierrors.IsNotFound(err) {
-			log.Printf("reader-exec: reap delete failed: %v", err)
-		} else if err == nil {
-			log.Printf("reader-exec: reaped idle pod after %s", idle.Round(time.Second))
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }
 
-func buildReaderPod() *corev1.Pod {
+// watchReaderPodOnce holds the lock, so no read starts in a pod that it deletes.
+func watchReaderPodOnce(ctx context.Context, clientset k8s.Interface, serving bool) error {
+	readerMu.Lock()
+	defer readerMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, readerWatchTimeout)
+	defer cancel()
+	if !serving {
+		readerLastUsed = time.Now()
+	}
+	pod, err := clientset.CoreV1().Pods(Namespace).Get(ctx, readerPod, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get reader pod: %w", err)
+	}
+	idle := time.Since(readerLastUsed)
+	if idle < readerIdleTTL {
+		return ownReaderPod(ctx, clientset, pod)
+	}
+	if err := deleteReaderPod(ctx, clientset, pod); err != nil {
+		return err
+	}
+	log.Printf("reader-exec: reaped idle pod after %s", idle.Round(time.Second))
+	return nil
+}
+
+// deleteReaderPod deletes this pod, and no newer one with the same name.
+func deleteReaderPod(ctx context.Context, clientset k8s.Interface, pod *corev1.Pod) error {
+	err := clientset.CoreV1().Pods(Namespace).Delete(ctx, readerPod, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("delete the reader pod: %w", err)
+	}
+	return nil
+}
+
+func buildReaderPod(owner metav1.OwnerReference) *corev1.Pod {
 	labels := map[string]string{
 		"app.kubernetes.io/managed-by": "runos",
 		"runos.com/type":               "assistant-reader-exec",
 	}
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: readerPod, Namespace: Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: readerPod, Namespace: Namespace, Labels: labels, OwnerReferences: []metav1.OwnerReference{owner}},
 		Spec: corev1.PodSpec{
 			ServiceAccountName:           readerSA,
 			AutomountServiceAccountToken: boolPtr(true),

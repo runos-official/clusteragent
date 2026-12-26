@@ -29,6 +29,10 @@ missing). `## Unreleased` is not a section that the release can cut.
   reached every read endpoint of each kubelet. `kubectl top` works as before; a
   raw read below `/api/v1/nodes/<name>/proxy/` is refused. The agent updates the
   role of an existing cluster when it starts.
+- The helper pod of the assistant moves with the other pods when its node is
+  drained, and the next question makes a new one, also after its node shut down.
+  The agent deletes the pod after 15 minutes without use, also when the agent
+  restarted in between.
 - A scoped upload token request without `durableJobId` is refused with that
   reason instead of "Failed to store token".
 - The pod log records names, codes and sizes, and no content. A build is logged

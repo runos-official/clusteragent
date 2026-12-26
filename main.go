@@ -115,6 +115,8 @@ func main() {
 				return instructions.UpdateExistingReaderRole(ctx, k8sClient.GetClientset())
 			},
 			readerRoleRetryEvery)
+		// Look after the assistant's reader pod, also one from before this start.
+		go instructions.WatchReaderPod(context.Background(), k8sClient.GetClientset(), agentstream.Ready)
 	}
 
 	// Start services
