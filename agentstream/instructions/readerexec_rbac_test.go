@@ -76,8 +76,8 @@ func (s *roleServer) client(t *testing.T) *k8s.Clientset {
 // wrote: with it, the reader reached every GET endpoint of each kubelet. The
 // agent does so at its start, and also before an assistant read (FCR 1152).
 func TestReaderClusterRoleLosesTheKubeletProxyOnUpdate(t *testing.T) {
-	for name, update := range map[string]func(context.Context, *k8s.Clientset) error{
-		"at the agent start":       func(ctx context.Context, c *k8s.Clientset) error { return UpdateExistingReaderRole(ctx, c) },
+	for name, update := range map[string]func(context.Context, k8s.Interface) error{
+		"at the agent start":       func(ctx context.Context, c k8s.Interface) error { return UpdateExistingReaderRole(ctx, c) },
 		"before an assistant read": reconcileReaderClusterRole,
 	} {
 		t.Run(name, func(t *testing.T) {

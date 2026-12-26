@@ -67,7 +67,7 @@ func boolPtr(b bool) *bool { return &b }
 // ensureReaderExecPod makes the reader RBAC + pod exist and Ready, and records
 // the access time for the idle reaper. Serialized so concurrent requests do not
 // race on creation.
-func ensureReaderExecPod(ctx context.Context, clientset *k8s.Clientset) error {
+func ensureReaderExecPod(ctx context.Context, clientset k8s.Interface) error {
 	readerMu.Lock()
 	defer readerMu.Unlock()
 
@@ -114,7 +114,7 @@ func podReady(pod *corev1.Pod) bool {
 	return false
 }
 
-func waitReaderPodReady(ctx context.Context, clientset *k8s.Clientset) error {
+func waitReaderPodReady(ctx context.Context, clientset k8s.Interface) error {
 	deadline := time.Now().Add(readerReadyTimeout)
 	for {
 		pod, err := clientset.CoreV1().Pods(Namespace).Get(ctx, readerPod, metav1.GetOptions{})
@@ -132,9 +132,13 @@ func waitReaderPodReady(ctx context.Context, clientset *k8s.Clientset) error {
 	}
 }
 
+// WatchReaderPod looks after the shared reader pod from the start of the agent
+// until ctx ends. serving reports whether this agent answers the assistant.
+func WatchReaderPod(ctx context.Context, clientset k8s.Interface, serving func() bool) {}
+
 // reapReaderPod deletes the shared reader pod after it has been idle, so an
 // unused assistant leaves nothing running. RBAC + ConfigMap are cheap and kept.
-func reapReaderPod(clientset *k8s.Clientset) {
+func reapReaderPod(clientset k8s.Interface) {
 	ticker := time.NewTicker(readerReapInterval)
 	defer ticker.Stop()
 	for range ticker.C {
@@ -222,7 +226,7 @@ users:
 // ensureReaderKubeconfig reconciles the kubeconfig ConfigMap. Reconcile (not
 // create-if-missing) so a kubeconfig change in a newer agent version takes
 // effect on upgrade instead of being pinned to whatever the first agent wrote.
-func ensureReaderKubeconfig(ctx context.Context, clientset *k8s.Clientset) error {
+func ensureReaderKubeconfig(ctx context.Context, clientset k8s.Interface) error {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: readerKubeconfigCM, Namespace: Namespace},
 		Data:       map[string]string{"config": readerKubeconfig},
@@ -283,7 +287,7 @@ func readerClusterRoleRules() []rbacv1.PolicyRule {
 // and RECONCILES the ClusterRole rules so a newer agent version's rule set (e.g.
 // a newly added operator API group) takes effect on upgrade rather than being
 // stuck at whatever the first agent to run wrote (the "sticky RBAC" trap).
-func ensureReaderRBAC(ctx context.Context, clientset *k8s.Clientset) error {
+func ensureReaderRBAC(ctx context.Context, clientset k8s.Interface) error {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: readerSA, Namespace: Namespace}}
 	if _, err := clientset.CoreV1().ServiceAccounts(Namespace).Create(ctx, sa, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create reader SA: %w", err)
@@ -317,7 +321,7 @@ func ensureReaderRBAC(ctx context.Context, clientset *k8s.Clientset) error {
 // reconcileReaderClusterRole creates the ClusterRole, or updates its rules in
 // place if it already exists (roleRef on bindings is immutable, but a role's
 // Rules are freely updatable, so this is the safe reconcile point).
-func reconcileReaderClusterRole(ctx context.Context, clientset *k8s.Clientset) error {
+func reconcileReaderClusterRole(ctx context.Context, clientset k8s.Interface) error {
 	desired := readerClusterRoleRules()
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: readerClusterRole},
