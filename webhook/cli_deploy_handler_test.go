@@ -94,6 +94,18 @@ func TestExtractTarball_Rejects(t *testing.T) {
 		countOutside(t, dest)
 	})
 
+	t.Run("symlink with no target", func(t *testing.T) {
+		data := buildTarGz(t, []tarEntry{{name: "lk", typeflag: tar.TypeSymlink}})
+		dest := t.TempDir()
+		// Linux refuses such a link and macOS makes it, so the agent refuses it itself.
+		if err := extractTarball(data, dest); err == nil || !strings.Contains(err.Error(), "symlink has no target") {
+			t.Errorf("err = %v, want the reason \"symlink has no target\"", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dest, "lk")); !os.IsNotExist(err) {
+			t.Errorf("the link was made: %v", err)
+		}
+	})
+
 	t.Run("absolute symlink target", func(t *testing.T) {
 		dest := filepath.Join(t.TempDir(), "dest")
 		if err := os.MkdirAll(dest, 0o755); err != nil {

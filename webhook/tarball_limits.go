@@ -311,12 +311,8 @@ func checkTarballContainment(data []byte) error {
 			return fmt.Errorf("invalid file path in tarball: %s", hdr.Name)
 		}
 		if hdr.Typeflag == tar.TypeSymlink {
-			if hdr.Linkname == "" {
-				// Extraction cannot create a symlink to nothing.
-				return fmt.Errorf("symlink has no target: %s", hdr.Name)
-			}
-			if path.IsAbs(hdr.Linkname) {
-				return fmt.Errorf("symlink target is absolute: %s -> %s", hdr.Name, hdr.Linkname)
+			if err := checkSymlinkTarget(hdr.Name, hdr.Linkname); err != nil {
+				return err
 			}
 			// Concatenated, never path.Join-ed: Join cleans, and the
 			// whole point of tarEntryEscapes is to count the ".."
@@ -333,4 +329,17 @@ func checkTarballContainment(data []byte) error {
 			return err
 		}
 	}
+}
+
+// checkSymlinkTarget refuses a symlink with no target and one with an absolute
+// target. The upload check and extractTarball both ask it, so they agree on every
+// system: Linux cannot make a symlink with no target, macOS can.
+func checkSymlinkTarget(name, target string) error {
+	if target == "" {
+		return fmt.Errorf("symlink has no target: %s", name)
+	}
+	if path.IsAbs(target) {
+		return fmt.Errorf("symlink target is absolute: %s -> %s", name, target)
+	}
+	return nil
 }
