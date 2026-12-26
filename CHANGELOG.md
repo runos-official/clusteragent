@@ -70,14 +70,20 @@ missing). `## Unreleased` is not a section that the release can cut.
 - OpenTelemetry (otel, otel/sdk, otel/trace and otel/metric) moves from v1.45.0 to
   v1.47.0 (GO-2026-6974, GO-2026-6975).
 
-## v1.4.2-rc.2
+## v1.4.2-rc.3
 
 This hidden release candidate is for final verification. It has the same cluster
-agent code as v1.4.2. Since v1.4.2-rc.1: the helper pod of the assistant moves with
-its node and goes when it is idle, a message that waits ends with its deadline, an
-answer too large for the control stream fails its own request only, a deployment
-asks for `github.com` before the DNS search domains, and the masking of sensitive
-values in the logs is improved.
+agent code as v1.4.2. Since v1.4.2-rc.2: the masking of sensitive values in the
+build log and the pod log is improved.
+
+## v1.4.2-rc.2
+
+This hidden release candidate is for final verification. Since v1.4.2-rc.1: the
+helper pod of the assistant moves with its node and goes when it is idle, a message
+that waits ends with its deadline, an answer too large for the control stream fails
+its own request only, a deployment asks for `github.com` before the DNS search
+domains, and the checks of upload tokens, source archives and the image tag of the
+Helm chart are corrected.
 
 ## v1.4.2-rc.1
 
