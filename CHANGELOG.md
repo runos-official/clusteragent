@@ -70,6 +70,11 @@ missing). `## Unreleased` is not a section that the release can cut.
 - OpenTelemetry (otel, otel/sdk, otel/trace and otel/metric) moves from v1.45.0 to
   v1.47.0 (GO-2026-6974, GO-2026-6975).
 
+## v1.4.2-rc.4
+
+This hidden release candidate is for final verification. It has the same cluster
+agent code as v1.4.2-rc.3. Only a test of the release script changed.
+
 ## v1.4.2-rc.3
 
 This hidden release candidate is for final verification. It has the same cluster
