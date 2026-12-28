@@ -22,7 +22,7 @@ func StartUploadServer() {
 			Addr:         ":8081",
 			Handler:      mux,
 			ReadTimeout:  5 * time.Minute, // Allow time for large uploads
-			WriteTimeout: 5 * time.Minute, // Allow time for large downloads
+			WriteTimeout: downloadTime,    // Allow time for large downloads
 			IdleTimeout:  60 * time.Second,
 		}
 

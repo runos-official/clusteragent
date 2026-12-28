@@ -1,6 +1,8 @@
 package webhook
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -37,11 +39,12 @@ func TestCLIPullKeepsTheTokenWhenTheConfigurationReadFails(t *testing.T) {
 	readBuildKitConfig = func(context.Context) (*agentstream.BuildKitConfig, error) {
 		return &agentstream.BuildKitConfig{}, configErr
 	}
+	archive := buildTarGz(t, []tarEntry{{name: "Dockerfile", typeflag: tar.TypeReg, body: "FROM alpine"}})
 	pullArchive = func(_ context.Context, _ harborclient.Config, _, _ string, w io.Writer) error {
 		if !used {
 			t.Error("the archive is sent before the token is claimed")
 		}
-		_, err := io.WriteString(w, "archive")
+		_, err := w.Write(archive)
 		return err
 	}
 	pull := func() *httptest.ResponseRecorder {
@@ -55,7 +58,7 @@ func TestCLIPullKeepsTheTokenWhenTheConfigurationReadFails(t *testing.T) {
 		t.Fatalf("failed read: status = %d, token used = %v, want 500 and an unused token", w.Code, used)
 	}
 	configErr = nil
-	if w := pull(); w.Code != http.StatusOK || w.Body.String() != "archive" {
+	if w := pull(); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), archive) {
 		t.Fatalf("retry: status = %d, body = %q, want the archive", w.Code, w.Body.String())
 	}
 	if w := pull(); w.Code != http.StatusUnauthorized {
