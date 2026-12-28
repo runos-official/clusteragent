@@ -97,9 +97,8 @@ func TestExtractTarball_Rejects(t *testing.T) {
 	t.Run("symlink with no target", func(t *testing.T) {
 		data := buildTarGz(t, []tarEntry{{name: "lk", typeflag: tar.TypeSymlink}})
 		dest := t.TempDir()
-		// Linux refuses such a link and macOS makes it, so the agent refuses it itself.
-		if err := extractTarball(data, dest); err == nil || !strings.Contains(err.Error(), "symlink has no target") {
-			t.Errorf("err = %v, want the reason \"symlink has no target\"", err)
+		if err := extractTarball(data, dest); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Errorf("err = %v, want the reason \"symbolic link\"", err)
 		}
 		if _, err := os.Lstat(filepath.Join(dest, "lk")); !os.IsNotExist(err) {
 			t.Errorf("the link was made: %v", err)
@@ -118,8 +117,8 @@ func TestExtractTarball_Rejects(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected rejection of absolute symlink target, got nil")
 		}
-		if !strings.Contains(err.Error(), "absolute") {
-			t.Errorf("error %q should report an absolute symlink target", err.Error())
+		if !strings.Contains(err.Error(), "symbolic link") {
+			t.Errorf("error %q should report a symbolic link", err.Error())
 		}
 		if _, statErr := os.Lstat(filepath.Join(dest, "link")); statErr == nil {
 			t.Error("symlink should not have been created")
@@ -144,8 +143,8 @@ func TestExtractTarball_Rejects(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected rejection of sibling-prefix symlink escape, got nil")
 		}
-		if !strings.Contains(err.Error(), "escapes destination") {
-			t.Errorf("error %q should report a symlink escape", err.Error())
+		if !strings.Contains(err.Error(), "symbolic link") {
+			t.Errorf("error %q should report a symbolic link", err.Error())
 		}
 		if _, statErr := os.Lstat(filepath.Join(dest, "link")); statErr == nil {
 			t.Error("symlink should not have been created")
@@ -153,7 +152,7 @@ func TestExtractTarball_Rejects(t *testing.T) {
 		countOutside(t, dest)
 	})
 
-	t.Run("valid contained symlink is accepted", func(t *testing.T) {
+	t.Run("contained symlink is refused too", func(t *testing.T) {
 		dest := filepath.Join(t.TempDir(), "dest")
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			t.Fatalf("mkdir dest: %v", err)
@@ -162,11 +161,11 @@ func TestExtractTarball_Rejects(t *testing.T) {
 			{name: "target.txt", typeflag: tar.TypeReg, body: "hello"},
 			{name: "link", typeflag: tar.TypeSymlink, linkname: "target.txt"},
 		})
-		if err := extractTarball(data, dest); err != nil {
-			t.Fatalf("contained symlink should be accepted: %v", err)
+		if err := extractTarball(data, dest); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("err = %v, want the reason \"symbolic link\"", err)
 		}
-		if _, statErr := os.Lstat(filepath.Join(dest, "link")); statErr != nil {
-			t.Errorf("expected symlink to be created: %v", statErr)
+		if _, statErr := os.Lstat(filepath.Join(dest, "link")); statErr == nil {
+			t.Error("symlink should not have been created")
 		}
 		countOutside(t, dest)
 	})

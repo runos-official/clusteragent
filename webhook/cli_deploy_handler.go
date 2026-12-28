@@ -246,13 +246,12 @@ func HandleCLIDeployUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Review findings 1311/1315: these three archive-wide refusals mirror
-	// extractTarball's own containment checks (a traversing entry name, an
-	// absolute symlink target, a symlink that escapes the destination) but
+	// Review findings 1311/1315: these archive-wide refusals mirror
+	// extractTarball's own checks (what an archive may hold, and where) but
 	// run here, header-only, before any claim - independent of the
 	// configured dockerfile, so an archive that would only fail during the
 	// (post-claim) asynchronous extraction is refused here instead.
-	if err := checkTarballContainment(tarballData); err != nil {
+	if err := checkTarballContainment(tarballData, uploadToken.Purpose != datastore.PurposeBuildImage); err != nil {
 		failPreClaimUpload(w, token, osid, uploadID, http.StatusBadRequest, fmt.Sprintf("Upload refused: %v", err), uploadToken.AuthorizationClassification, uploadToken.DurableJobID)
 		return
 	}
@@ -944,8 +943,16 @@ func patchDeploymentImage(ctx context.Context, clientset kubernetes.Interface, i
 	return fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
 }
 
-// extractTarball extracts a gzipped tarball to the destination directory
+// extractTarball extracts a gzipped tarball to the destination directory. It asks
+// checkArchiveEntry for each entry, and it makes every file and folder through an
+// os.Root, so the system itself keeps each step inside destDir.
 func extractTarball(data []byte, destDir string) error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return fmt.Errorf("failed to open the destination: %w", err)
+	}
+	defer root.Close()
+
 	// Create gzip reader
 	gzipReader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -982,17 +989,18 @@ func extractTarball(data []byte, destDir string) error {
 			continue
 		}
 
-		// Security: prevent path traversal
-		targetPath := filepath.Join(destDir, header.Name)
-		cleanTarget := filepath.Clean(targetPath)
-		cleanDest := filepath.Clean(destDir)
-		if cleanTarget != cleanDest && !strings.HasPrefix(cleanTarget, cleanDest+string(os.PathSeparator)) {
-			return fmt.Errorf("invalid file path in tarball: %s", header.Name)
+		skip, err := checkArchiveEntry(header)
+		if err != nil {
+			return err
+		}
+		name := normalizeTarEntryName(header.Name)
+		if skip || (header.Typeflag == tar.TypeDir && (name == "" || name == ".")) {
+			continue
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, 0755); err != nil {
+			if err := root.MkdirAll(name, 0755); err != nil {
 				return fmt.Errorf("failed to create directory: %w", err)
 			}
 		case tar.TypeReg:
@@ -1002,11 +1010,13 @@ func extractTarball(data []byte, destDir string) error {
 				return &entryTooLargeError{name: header.Name, size: header.Size}
 			}
 			// Ensure parent directory exists
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-				return fmt.Errorf("failed to create parent directory: %w", err)
+			if parent := path.Dir(name); parent != "." {
+				if err := root.MkdirAll(parent, 0755); err != nil {
+					return fmt.Errorf("failed to create parent directory: %w", err)
+				}
 			}
 
-			outFile, err := os.Create(targetPath)
+			outFile, err := root.Create(name)
 			if err != nil {
 				return fmt.Errorf("failed to create file: %w", err)
 			}
@@ -1019,7 +1029,14 @@ func extractTarball(data []byte, destDir string) error {
 				outFile.Close()
 				return fmt.Errorf("failed to write file: %w", err)
 			}
-			outFile.Close()
+			// Set file permissions
+			if err := outFile.Chmod(os.FileMode(header.Mode) & os.ModePerm); err != nil {
+				// Non-fatal, just log
+				log.Printf("Warning: failed to set permissions on %s: %v", name, err)
+			}
+			if err := outFile.Close(); err != nil {
+				return fmt.Errorf("failed to write file: %w", err)
+			}
 
 			// Accumulate against the total-decompressed-bytes cap. Done after
 			// the write (the file is already on disk and will be cleaned up with
@@ -1027,30 +1044,6 @@ func extractTarball(data []byte, destDir string) error {
 			totalBytes += written
 			if totalBytes > MaxTotalExtractedBytes {
 				return fmt.Errorf("tarball decompresses to more than %d bytes: possible decompression bomb", MaxTotalExtractedBytes)
-			}
-
-			// Set file permissions
-			if err := os.Chmod(targetPath, os.FileMode(header.Mode)); err != nil {
-				// Non-fatal, just log
-				log.Printf("Warning: failed to set permissions on %s: %v", targetPath, err)
-			}
-		case tar.TypeSymlink:
-			// Reject a missing target, and absolute ones outright (e.g. /etc/passwd):
-			// the contract is that every link stays inside the extracted tree.
-			if err := checkSymlinkTarget(header.Name, header.Linkname); err != nil {
-				return err
-			}
-			// Resolve the link target relative to the symlink's own directory
-			// and apply the SAME containment check used for regular files
-			// above: a bare HasPrefix is bypassable by a sibling sharing the
-			// destDir prefix (e.g. /data/app vs /data/app-evil), so guard with
-			// a trailing path separator. Validate BEFORE creating the symlink.
-			resolvedLink := filepath.Clean(filepath.Join(filepath.Dir(targetPath), header.Linkname))
-			if resolvedLink != cleanDest && !strings.HasPrefix(resolvedLink, cleanDest+string(os.PathSeparator)) {
-				return fmt.Errorf("symlink escapes destination: %s -> %s", header.Name, header.Linkname)
-			}
-			if err := os.Symlink(header.Linkname, targetPath); err != nil {
-				return fmt.Errorf("failed to create symlink: %w", err)
 			}
 		}
 	}

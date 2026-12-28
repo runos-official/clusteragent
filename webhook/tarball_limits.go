@@ -38,8 +38,7 @@ func checkTarballLimits(data []byte) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
-	entries := 0
-	var totalSize int64
+	var totals archiveTotals
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -48,19 +47,8 @@ func checkTarballLimits(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("tar read error: %w", err)
 		}
-		entries++
-		if entries > MaxEntryCount {
-			return fmt.Errorf("tarball has too many entries (limit %d)", MaxEntryCount)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if hdr.Size > MaxFileSize {
-			return &entryTooLargeError{name: hdr.Name, size: hdr.Size}
-		}
-		totalSize += hdr.Size
-		if totalSize > MaxTotalExtractedBytes {
-			return fmt.Errorf("tarball decompresses to more than %d bytes: possible decompression bomb", MaxTotalExtractedBytes)
+		if err := totals.add(hdr); err != nil {
+			return err
 		}
 	}
 }
@@ -273,22 +261,16 @@ func (l *tarDockerfileLookup) stat(relPath string) dockerfileEntry {
 // the tar headers. This does NOT replace extractTarball's own checks,
 // which stay as defence in depth for whatever reaches extraction anyway.
 //
-// It refuses four things directly, matching what extraction refuses: an
-// entry name that escapes the destination, an absolute symlink target, a
-// symlink target that escapes the destination, and a symlink with no target. Both escape
-// tests use tarEntryEscapes, which reproduces extraction's
-// filepath.Join arithmetic rather than re-cleaning the name, because
-// path.Clean discards a ".." that follows a leading "/" while the join
-// keeps it (review finding 1456).
+// checkArchiveEntry says which entries an archive may hold; extraction asks the
+// same function. appSource adds the names that only the source of an app must
+// not have (checkAppEntryName).
 //
 // Everything else is decided by replaying the headers through
-// tarExtractSim, which models the three syscalls extraction uses and so
-// refuses exactly the archives extraction cannot write: a path the archive
-// declares with contradictory kinds in either order, an entry under a path
-// that is not a directory, a symlink at an occupied path, a symlink whose
-// parent does not exist yet, and the cases where a symlink makes two
-// literal names one real path.
-func checkTarballContainment(data []byte) error {
+// tarExtractSim, which refuses exactly the archives extraction cannot write: a
+// path the archive declares with contradictory kinds in either order, and an
+// entry under a path that is not a directory. (The simulator also knows
+// symlinks; none reaches it any more.)
+func checkTarballContainment(data []byte, appSource bool) error {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("upload is not a gzipped tarball: %w", err)
@@ -307,39 +289,20 @@ func checkTarballContainment(data []byte) error {
 		if hdr.Name == "./" || hdr.Name == "." {
 			continue
 		}
-		if tarEntryEscapes(hdr.Name) {
-			return fmt.Errorf("invalid file path in tarball: %s", hdr.Name)
+		skip, err := checkArchiveEntry(hdr)
+		if err != nil {
+			return err
 		}
-		if hdr.Typeflag == tar.TypeSymlink {
-			if err := checkSymlinkTarget(hdr.Name, hdr.Linkname); err != nil {
+		if skip {
+			continue
+		}
+		if appSource {
+			if err := checkAppEntryName(hdr.Name); err != nil {
 				return err
-			}
-			// Concatenated, never path.Join-ed: Join cleans, and the
-			// whole point of tarEntryEscapes is to count the ".."
-			// elements a clean would cancel out or discard.
-			parent := path.Dir(normalizeTarEntryName(hdr.Name))
-			if parent == "." {
-				parent = ""
-			}
-			if tarEntryEscapes(parent + "/" + hdr.Linkname) {
-				return fmt.Errorf("symlink escapes destination: %s -> %s", hdr.Name, hdr.Linkname)
 			}
 		}
 		if err := sim.apply(hdr.Name, hdr.Typeflag, hdr.Linkname); err != nil {
 			return err
 		}
 	}
-}
-
-// checkSymlinkTarget refuses a symlink with no target and one with an absolute
-// target. The upload check and extractTarball both ask it, so they agree on every
-// system: Linux cannot make a symlink with no target, macOS can.
-func checkSymlinkTarget(name, target string) error {
-	if target == "" {
-		return fmt.Errorf("symlink has no target: %s", name)
-	}
-	if path.IsAbs(target) {
-		return fmt.Errorf("symlink target is absolute: %s -> %s", name, target)
-	}
-	return nil
 }

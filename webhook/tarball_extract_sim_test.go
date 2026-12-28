@@ -19,7 +19,7 @@ func assertBoundariesAgree(t *testing.T, entries []tarEntry, dockerfile string) 
 	t.Helper()
 	data := buildTarGz(t, entries)
 
-	preflightErr := checkTarballContainment(data)
+	preflightErr := checkTarballContainment(data, false)
 	if preflightErr == nil {
 		preflightErr = validateDockerfileTarget(data, dockerfile)
 	}
