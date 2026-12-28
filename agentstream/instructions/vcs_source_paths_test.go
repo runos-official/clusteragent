@@ -48,6 +48,11 @@ func sourceRepo(t *testing.T, files map[string]string) (url, sha string) {
 func fetchSource(t *testing.T, files map[string]string, configPath string) (VcsFetchSourceResponse, VcsWorkdirBuildPaths) {
 	t.Helper()
 	url, sha := sourceRepo(t, files)
+	return fetchSourceFrom(t, url, sha, configPath)
+}
+
+func fetchSourceFrom(t *testing.T, url, sha, configPath string) (VcsFetchSourceResponse, VcsWorkdirBuildPaths) {
+	t.Helper()
 	payload, err := commons.JsonB64Encode(VcsFetchSourceRequest{OSID: "app-paths", SHA: sha, RepoCloneURL: url, ConfigPath: configPath})
 	if err != nil {
 		t.Fatal(err)

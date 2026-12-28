@@ -340,9 +340,17 @@ func isPublicGitHub(repoURL string) bool {
 // gitFetchSHA performs the three-step shallow checkout used for VCS deploys.
 // Errors are returned with stderr included so conductor surfaces actionable
 // messages rather than `exit status 128`.
+//
+// The checkout is the build context, so the login never becomes part of it: git
+// knows the repository by its address, and the environment of these commands gives
+// the login (cloneLogin).
 func gitFetchSHA(authedURL, sha, workdir string) error {
+	address, login, loginEnv, err := cloneLogin(authedURL)
+	if err != nil {
+		return err
+	}
 	steps := [][]string{
-		{"git", "clone", "--depth=1", "--no-checkout", authedURL, workdir},
+		{"git", "clone", "--depth=1", "--no-checkout", address, workdir},
 		{"git", "-C", workdir, "fetch", "--depth=1", "origin", sha},
 		// `<sha> --` (commit-ish, then the option/pathspec terminator) is the
 		// correct disambiguation. `checkout -- <sha>` would treat the sha as a
@@ -357,6 +365,7 @@ func gitFetchSHA(authedURL, sha, workdir string) error {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=/bin/true",
 	)
+	env = append(env, loginEnv...)
 	// The pod tries each DNS search domain before the name itself. One domain
 	// whose DNS server answers with an error ends the lookup there, and git
 	// says that it cannot resolve github.com. With this option git asks for the
@@ -377,10 +386,13 @@ func gitFetchSHA(authedURL, sha, workdir string) error {
 		cancel()
 		if err != nil {
 			// Strip the URL from any error string so embedded creds don't
-			// land in conductor logs / job state. The URL appears in the
-			// first step's command, never in stderr — but redact just in
-			// case git ever decides to echo it.
+			// land in conductor logs / job state. git leaves the login out
+			// of its messages, but redact just in case it ever decides to
+			// echo it.
 			msg := strings.ReplaceAll(string(out), authedURL, "<repoUrl>")
+			if login != "" {
+				msg = strings.ReplaceAll(msg, login, "<login>")
+			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fmt.Errorf("git %s timed out after %s: %s", args[1], gitStepTimeout, strings.TrimSpace(msg))
 			}
@@ -389,6 +401,30 @@ func gitFetchSHA(authedURL, sha, workdir string) error {
 	}
 
 	return nil
+}
+
+// cloneLogin splits the login off an http(s) clone URL. address is the URL without
+// it, login is its text as the URL has it, and env makes git add it to each request
+// for that address. Any other URL has no secret in it and comes back as it is.
+func cloneLogin(raw string) (address, login string, env []string, err error) {
+	scheme, rest, _ := strings.Cut(raw, "://")
+	if scheme = strings.ToLower(scheme); scheme != "http" && scheme != "https" {
+		return raw, "", nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", nil, errors.New("the address of the repository is not a valid URL") // err would quote the login
+	}
+	if u.User == nil {
+		return raw, "", nil, nil
+	}
+	u.User = nil
+	host, _, _ := strings.Cut(rest, "/")
+	return u.String(), host[:strings.LastIndex(host, "@")], []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=url." + raw + ".insteadOf",
+		"GIT_CONFIG_VALUE_0=" + u.String(),
+	}, nil
 }
 
 // readRunosYaml reads, base64-encodes, and parses the runos.yaml at
