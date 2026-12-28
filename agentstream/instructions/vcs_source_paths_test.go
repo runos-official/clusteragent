@@ -156,3 +156,24 @@ func TestVcsFetchSource_LinksInsideTheRepositoryWork(t *testing.T) {
 		t.Errorf("paths %+v, want %+v", paths, want)
 	}
 }
+
+// readRunosYaml resolves the path of a manifest by itself, before it reads the file.
+func TestReadRunosYaml_ResolvesThePathFirst(t *testing.T) {
+	const marker = "made-up-marker"
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte("name: ["+marker+"\n"+marker+": {\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workdir := t.TempDir()
+	link := filepath.Join(workdir, "runos.yaml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	encoded, paths, err := readRunosYaml(link, workdir, workdir)
+	if err == nil {
+		t.Fatalf("read %d bytes, paths %+v, want a refusal", len(encoded), paths)
+	}
+	if encoded != "" || strings.Contains(err.Error(), marker) {
+		t.Errorf("contents %q, error %v, want only the path in it", encoded, err)
+	}
+}

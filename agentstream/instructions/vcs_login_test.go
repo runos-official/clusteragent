@@ -105,3 +105,20 @@ func TestVcsFetchSource_RefusedLogin(t *testing.T) {
 		t.Errorf("answer: %+v, want the failed clone without the login", resp)
 	}
 }
+
+// Whatever git says, the message of a failed fetch has no login in it.
+func TestGitFetchSHA_MessageWithoutTheLogin(t *testing.T) {
+	bin := t.TempDir()
+	stub := "#!/bin/sh\necho \"fatal: ${GIT_CONFIG_KEY_0#url.}\" >&2\necho \"fatal: ${GIT_CONFIG_KEY_0#url.https://}\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := gitFetchSHA("https://oauth2:made-up@git.example.test/acme/app.git", strings.Repeat("a", 40), t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "git.example.test") {
+		t.Fatalf("error %v, want the words of git", err)
+	}
+	if strings.Contains(err.Error(), "made-up") {
+		t.Errorf("error %v holds the login", err)
+	}
+}

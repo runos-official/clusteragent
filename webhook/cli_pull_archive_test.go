@@ -56,7 +56,7 @@ func storedBytes(data []byte) func(io.Writer) error {
 }
 
 func TestPullSendsTheStoredArchiveOfTheCLIAsItIs(t *testing.T) {
-	data := sourceArchive(t, oddFolders(), append(oddNames(), "runos.yaml", "runos.ab1.aaaaa.yaml", "runos.service.myDB.yaml", "overrides/x.yaml", "src/overrides/x.css", "docs/runos.md", "runos.go", "runos.yml", "app.config.env", ".dockerignore"))
+	data := sourceArchive(t, oddFolders(), append(oddNames(), "runos.yaml", "runos.ab1.aaaaa.yaml", "runos.service.myDB.yaml", "overrides/x.yaml", "src/overrides/x.css", "src/Overrides/y.css", "docs/runos.md", "runos.go", "runos.yml", "app.config.env", ".dockerignore"))
 	w := pullStored(t, storedBytes(data))
 	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), data) {
 		t.Fatalf("status %d, %d bytes, want 200 and the %d stored bytes", w.Code, w.Body.Len(), len(data))
@@ -70,7 +70,7 @@ func TestPullSendsRegularFilesAndFoldersOnly(t *testing.T) {
 	cases := otherKinds(t)
 	for _, name := range []string{
 		".git/config", "sub/.Git/hooks/x", ".git./config", `a\.env`, "sub/git~1/x", "x/../Runos.yaml", "runos.yaml:x", "runo\u017f.yaml",
-		"runos.ab1.bbbbb.yaml", "runos.ab1.bbbbb.yml", "runos.ab1.aaaaa.x.yaml", "runos.ab1.bbbbb/runos.yaml", "runos.ab1.bbbbb/x", "sub/Runos.x/y",
+		"runos.ab1.bbbbb.yaml", "runos.ab1.bbbbb.yml", "runos.ab1.aaaaa.x.yaml", "runos.ab1.bbbbb.aaaaa.yaml", "runos.aaaaa.yaml", "runos.ab1.bbbbb/runos.yaml", "runos.ab1.bbbbb/x", "sub/Runos.x/y",
 		"services/x/runos.yaml", "sub/RUNOS.yaml", "sub/runos.ab1.aaaaa.yaml", "sub/runos.service.x.yaml", "runos.ab1.bbbbb.config.env", "sub\\runos.yaml",
 		".env", "sub/.ssh/x", ".runos.ab1.aaaaa.env", "RUNOS.YAML", "Runos.ab1.aaaaa.yaml", ".Secret-Files/x", "Overrides/x.yaml",
 		".RUNOS.ab1.aaaaa.env", "runos.yaml.", `\folder\x`, `C:\x`, `a\..\..\x`, "../x",
