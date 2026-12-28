@@ -9,6 +9,20 @@ as the GitHub release notes, so every released version needs a section here.
 Write a change under the section of the next version (create it when it is
 missing). `## Unreleased` is not a section that the release can cut.
 
+## v1.4.3
+
+### Changed
+
+- The source archive of an app holds regular files and folders only, and no
+  hidden files except `.dockerignore`, as `runos deploy` sends them. The build
+  context of an image holds regular files and folders only, as
+  `runos services harbor build-image` sends it.
+
+## v1.4.3-rc.1
+
+This hidden release candidate is for final verification. It has the same cluster
+agent code as v1.4.3.
+
 ## v1.4.2
 
 ### Fixed
