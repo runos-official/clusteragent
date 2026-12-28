@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/url"
 	"os"
@@ -253,7 +254,8 @@ func VcsFetchSource(jsonB64 string) (string, string, error) {
 		})
 	}
 
-	// configDir is where service yamls live and is the anchor for sourceDir.
+	// configDir is where service yamls live and is the anchor for sourceDir. It
+	// comes from the path as written, also when runos.yaml is a link.
 	configDir := filepath.Dir(resolvedYamlPath)
 
 	runosYaml, paths, err := readRunosYaml(resolvedYamlPath, workdir, configDir)
@@ -264,7 +266,7 @@ func VcsFetchSource(jsonB64 string) (string, string, error) {
 		})
 	}
 
-	serviceYamls, err := readSiblingServiceYamls(configDir)
+	serviceYamls, err := readSiblingServiceYamls(workdir, configDir)
 	if err != nil {
 		return reply(replyType, VcsFetchSourceResponse{
 			Success: false,
@@ -402,7 +404,11 @@ func readRunosYaml(resolvedPath, workdir, configDir string) (string, VcsWorkdirB
 		DockerfileFilename: "Dockerfile",
 	}
 
-	info, err := os.Stat(resolvedPath)
+	realPath, err := realInsideWorkdir(workdir, resolvedPath)
+	if err != nil {
+		return "", VcsWorkdirBuildPaths{}, err
+	}
+	info, err := os.Stat(realPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Hard-fail rather than silently building against repo root +
@@ -429,7 +435,7 @@ func readRunosYaml(resolvedPath, workdir, configDir string) (string, VcsWorkdirB
 		return "", VcsWorkdirBuildPaths{}, fmt.Errorf("runos.yaml exceeds %d byte limit", maxManifestFileSize)
 	}
 
-	bytes, err := os.ReadFile(resolvedPath)
+	bytes, err := os.ReadFile(realPath)
 	if err != nil {
 		return "", VcsWorkdirBuildPaths{}, err
 	}
@@ -467,10 +473,25 @@ func readRunosYaml(resolvedPath, workdir, configDir string) (string, VcsWorkdirB
 		return encoded, VcsWorkdirBuildPaths{}, fmt.Errorf("invalid dockerfile %q: %v", dockerfileRel, err)
 	}
 
+	// BuildKit gets the two folders with every link in them followed. The
+	// Dockerfile keeps its own name, because BuildKit looks for
+	// `<name>.dockerignore` beside it.
+	realContext, err := realInsideWorkdir(workdir, contextPath)
+	if err != nil {
+		return encoded, VcsWorkdirBuildPaths{}, fmt.Errorf("invalid sourceDir %q: %v", sourceDir, err)
+	}
+	if _, err := realInsideWorkdir(workdir, dockerfileFull); err != nil {
+		return encoded, VcsWorkdirBuildPaths{}, fmt.Errorf("invalid dockerfile %q: %v", dockerfileRel, err)
+	}
+	realDockerfileDir, err := realInsideWorkdir(workdir, filepath.Dir(dockerfileFull))
+	if err != nil {
+		return encoded, VcsWorkdirBuildPaths{}, fmt.Errorf("invalid dockerfile %q: %v", dockerfileRel, err)
+	}
+
 	return encoded, VcsWorkdirBuildPaths{
 		Workdir:            workdir,
-		ContextPath:        contextPath,
-		DockerfileDir:      filepath.Dir(dockerfileFull),
+		ContextPath:        realContext,
+		DockerfileDir:      realDockerfileDir,
 		DockerfileFilename: filepath.Base(dockerfileFull),
 	}, nil
 }
@@ -478,8 +499,12 @@ func readRunosYaml(resolvedPath, workdir, configDir string) (string, VcsWorkdirB
 // readSiblingServiceYamls reads every runos.service.*.yaml in configDir.
 // Files past `maxManifestFileSize` are rejected so a malicious or accidental
 // giant yaml can't blow up the gRPC response.
-func readSiblingServiceYamls(configDir string) ([]VcsFetchSourceServiceYaml, error) {
-	entries, err := os.ReadDir(configDir)
+func readSiblingServiceYamls(workdir, configDir string) ([]VcsFetchSourceServiceYaml, error) {
+	realDir, err := realInsideWorkdir(workdir, configDir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(realDir)
 	if err != nil {
 		// configDir must exist (it's the directory of the resolved yaml
 		// path), so a read error here is a real problem.
@@ -496,7 +521,11 @@ func readSiblingServiceYamls(configDir string) ([]VcsFetchSourceServiceYaml, err
 			continue
 		}
 
-		info, err := entry.Info()
+		realPath, err := realInsideWorkdir(workdir, filepath.Join(realDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("invalid service file %s: %w", name, err)
+		}
+		info, err := os.Stat(realPath)
 		if err != nil {
 			return nil, fmt.Errorf("stat %s: %w", name, err)
 		}
@@ -504,7 +533,7 @@ func readSiblingServiceYamls(configDir string) ([]VcsFetchSourceServiceYaml, err
 			return nil, fmt.Errorf("%s exceeds %d byte limit", name, maxManifestFileSize)
 		}
 
-		bytes, err := os.ReadFile(filepath.Join(configDir, name))
+		bytes, err := os.ReadFile(realPath)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -553,7 +582,11 @@ type runosYamlEnvRefs struct {
 // preserve live Secret); we resolve+ship it only if it IS present in the
 // checkout. Failing loud here would break every conventional VCS deploy.
 func resolveManifestEnvVars(resolvedYamlPath, workdir, configDir string) (plain, secret *map[string]string, err error) {
-	data, err := os.ReadFile(resolvedYamlPath)
+	realPath, err := realInsideWorkdir(workdir, resolvedYamlPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := os.ReadFile(realPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -596,8 +629,12 @@ func readEnvFileRef(ref, workdir, configDir string, failOnMissing bool) (*map[st
 	if err != nil {
 		return nil, fmt.Errorf("invalid env file ref %q: %v", ref, err)
 	}
+	realPath, err := realInsideWorkdir(workdir, resolved)
+	if err != nil {
+		return nil, fmt.Errorf("invalid env file ref %q: %v", ref, err)
+	}
 
-	info, err := os.Stat(resolved)
+	info, err := os.Stat(realPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if failOnMissing {
@@ -621,7 +658,7 @@ func readEnvFileRef(ref, workdir, configDir string, failOnMissing bool) (*map[st
 		return nil, fmt.Errorf("env file %q exceeds %d byte limit", ref, maxManifestFileSize)
 	}
 
-	data, err := os.ReadFile(resolved)
+	data, err := os.ReadFile(realPath)
 	if err != nil {
 		return nil, fmt.Errorf("read env file %q: %w", ref, err)
 	}
@@ -649,6 +686,40 @@ func resolveInsideWorkdir(workdir, rel string) (string, error) {
 		return "", fmt.Errorf("path escapes workdir")
 	}
 	return cleaned, nil
+}
+
+// realInsideWorkdir follows every link in path, which resolveInsideWorkdir
+// returned, and refuses a result outside workdir. Links inside a repository are
+// normal. The caller reads and hands on only the path it returns, never the one
+// it gave. A path that names nothing resolves as far as it exists, so the caller
+// still sees that the file is not there.
+func realInsideWorkdir(workdir, path string) (string, error) {
+	realRoot, err := filepath.EvalSymlinks(workdir)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := evalExisting(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(realRoot, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("path leads out of the repository")
+	}
+	return filepath.Join(workdir, rel), nil
+}
+
+// evalExisting is filepath.EvalSymlinks for a path whose last parts can be missing.
+func evalExisting(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) || filepath.Dir(path) == path {
+		return resolved, err
+	}
+	dir, err := evalExisting(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
 // relTo returns child relative to parent, or the cleaned child path if rel
