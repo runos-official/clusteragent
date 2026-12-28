@@ -67,6 +67,8 @@ func hostileCallerEnv(t *testing.T) []string {
 		"GIT_DIR="+filepath.Join(tmp, "foreign.git"),
 		"GIT_WORK_TREE="+tmp,
 		"GIT_CONFIG_GLOBAL="+gitconfig,
+		// The gate chain of a final runs this test with its own two branches.
+		"RUNOS_RELEASE_INTEGRATION_BRANCH=dev", "RUNOS_RELEASE_RECORD_BRANCH=main",
 	)
 }
 

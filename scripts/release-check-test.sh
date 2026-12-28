@@ -28,11 +28,13 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 # caller reaches it: no Go workspace, no go env file, no GOPATH mode, no git
 # directory, no git template (its hooks run at each commit) and no git config (a
 # global commit.gpgsign alone breaks every commit).
+# The release branches of the caller stay outside too: each case names its own.
 # The fixture module has no dependencies, so the gates need no module download.
 export GOWORK=off GOENV=off GO111MODULE=on GOPROXY=off GOFLAGS=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
       GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE \
-      GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
+      GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR \
+      RUNOS_RELEASE_INTEGRATION_BRANCH RUNOS_RELEASE_RECORD_BRANCH
 # No work of git in the background after a commit or a push: it would write into $T while this script removes it.
 printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n' >"$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
