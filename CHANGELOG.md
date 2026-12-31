@@ -9,6 +9,17 @@ as the GitHub release notes, so every released version needs a section here.
 Write a change under the section of the next version (create it when it is
 missing). `## Unreleased` is not a section that the release can cut.
 
+## v1.4.4
+
+### Fixed
+
+- After a certificate renewal the control stream moves to the new certificate by
+  itself, at a moment without running work. The agent opens the new stream first and
+  leaves the old one only after the server answered on the new one, so a refused
+  certificate does not cost the connection. Before, the open stream stayed on the
+  old certificate until something else ended it.
+  A move that waits says why in the log after 10 minutes and then each hour.
+
 ## v1.4.3
 
 ### Changed

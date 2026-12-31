@@ -48,6 +48,8 @@ func logPathPayloads() map[string]any {
 		"ONESHOT_JOB_STATUS":   map[string]any{"runId": "run-1", "unknown": logMarker},
 		"CLEANUP_ONESHOT_JOB":  map[string]any{"runId": "run-1", "unknown": logMarker},
 		"RUN_READONLY_KUBECTL": map[string]any{"args": []string{"get", "pods", logMarker}},
+		// The instruction of the stream tests stays registered for the whole run.
+		blockingType: map[string]any{"unknown": logMarker},
 	}
 }
 

@@ -3,6 +3,8 @@ package agentstream
 import (
 	"context"
 	"log"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +54,44 @@ type Lifetime struct {
 	sendGate chan struct{}
 	done     chan struct{} // closed by end
 	endOnce  sync.Once
+	// work counts the instructions that run for this stream and the agent's
+	// own requests that wait for an answer on it, without the heartbeats.
+	work runningWork
+	// retired is true once a stream with a renewed certificate took the place
+	// of this one. The stream stays live for the replies of its work.
+	retired atomic.Bool
+}
+
+// runningWork counts the tasks of one stream by their kind, the type name of
+// the instruction or request. It never holds their content.
+type runningWork struct {
+	mu    sync.Mutex
+	kinds map[string]int
+}
+
+// start counts one task until the returned function is called.
+func (w *runningWork) start(kind string) (done func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.kinds == nil {
+		w.kinds = map[string]int{}
+	}
+	w.kinds[kind]++
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.kinds[kind]--; w.kinds[kind] == 0 {
+			delete(w.kinds, kind)
+		}
+	}
+}
+
+// running returns the kinds of the running tasks in order, none when no task
+// runs.
+func (w *runningWork) running() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Sorted(maps.Keys(w.kinds))
 }
 
 // newLifetime returns a Lifetime that is live for stream.
@@ -68,6 +108,39 @@ func newLifetime(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.T
 func (lt *Lifetime) end() {
 	lt.live.Store(false)
 	lt.endOnce.Do(func() { close(lt.done) })
+}
+
+// retire marks lt as replaced and ends the waits on it, because the server
+// answers nothing on it any more. A nil lt has nothing to retire.
+func (lt *Lifetime) retire() {
+	if lt == nil {
+		return
+	}
+	lt.retired.Store(true)
+	lt.drainPending()
+}
+
+// serves reports whether lt may still finish an instruction it brought: it is
+// the current stream, or it was replaced and still takes replies.
+func (lt *Lifetime) serves() bool {
+	return lt.Live() && (lt == CurrentLifetime() || lt.retired.Load())
+}
+
+// forReply returns the stream for a message of an instruction that lt brought:
+// lt itself, because the waiter in nodehub belongs to that connection, or the
+// current stream when lt has ended.
+func (lt *Lifetime) forReply() *Lifetime {
+	if lt.Live() {
+		return lt
+	}
+	return currentLifetime.Load()
+}
+
+// closeSend tells the server that nothing more comes on lt.
+func (lt *Lifetime) closeSend() {
+	lt.sendGate <- struct{}{}
+	defer func() { <-lt.sendGate }()
+	_ = lt.stream.CloseSend()
 }
 
 // deliverReply hands a reply to the waiter registered under tag. It reports
@@ -175,5 +248,5 @@ func DriveTestStream(
 	sm := &streamManager{heartbeatInterval: heartbeatInterval}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	return sm.runStream(ctx, stream, pauseCleanup)
+	return sm.runStream(ctx, newLifetime(stream), nil, pauseCleanup)
 }

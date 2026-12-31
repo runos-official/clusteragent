@@ -26,7 +26,7 @@ func handleScopedDeploymentInstruction(req *l2sec.ToClusterAgent, lt *Lifetime) 
 	if !scoped && req.Type != getScopedDeploymentCapabilities && !requiresVersionedScopedInstruction(req) {
 		return false
 	}
-	if !lt.Live() || lt != CurrentLifetime() {
+	if !lt.serves() {
 		return true
 	}
 	kind, body, err := scopedDeploymentReply(req, handler)
@@ -34,7 +34,7 @@ func handleScopedDeploymentInstruction(req *l2sec.ToClusterAgent, lt *Lifetime) 
 		kind = "ERROR"
 		body, _ = commons.JsonB64Encode(map[string]string{"errMsg": err.Error()})
 	}
-	if lt != CurrentLifetime() {
+	if !lt.serves() {
 		return true
 	}
 	if err := sendOnLifetime(context.Background(), lt, &l2sec.FromClusterAgent{Tag: req.Tag, Type: kind, JsonB64: body}); err != nil {

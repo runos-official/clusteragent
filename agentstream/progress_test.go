@@ -24,7 +24,7 @@ func b64(t *testing.T, v any) string {
 func TestProgressTaggerTags(t *testing.T) {
 	tag := uuid.New().String()
 
-	on := newProgressTagger(tag, b64(t, map[string]any{"progressTags": true, "other": "x"}))
+	on := newProgressTagger(nil, tag, b64(t, map[string]any{"progressTags": true, "other": "x"}))
 	for _, want := range []string{tag + "/1", tag + "/2", tag + "/3"} {
 		if got := on.nextTag(); got != want {
 			t.Fatalf("nextTag() = %q, want %q", got, want)
@@ -39,7 +39,7 @@ func TestProgressTaggerTags(t *testing.T) {
 		"payload empty":    "",
 		"payload not b64":  "%%%",
 	} {
-		off := newProgressTagger(tag, payload)
+		off := newProgressTagger(nil, tag, payload)
 		if got := off.nextTag(); got != "" {
 			t.Errorf("%s: nextTag() = %q, want empty (today's fresh tag)", name, got)
 		}

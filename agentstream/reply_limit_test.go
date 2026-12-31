@@ -35,7 +35,7 @@ func onStream(t *testing.T) *replyStream {
 
 func TestATooLargeReplyBecomesAnErrorForItsOwnRequest(t *testing.T) {
 	stream, tag := onStream(t), uuid.New()
-	respond(strings.Repeat("A", nodewardLimit), "WEB_REQUEST_RESPONSE", tag)
+	respond(CurrentLifetime(), strings.Repeat("A", nodewardLimit), "WEB_REQUEST_RESPONSE", tag)
 	if len(stream.got) != 1 {
 		t.Fatalf("%d messages reached the stream, want 1", len(stream.got))
 	}
@@ -58,7 +58,7 @@ func TestATooLargeReplyBecomesAnErrorForItsOwnRequest(t *testing.T) {
 func TestAReplyBelowTheLimitIsSentAsItIs(t *testing.T) {
 	stream := onStream(t)
 	body := strings.Repeat("A", nodewardLimit-65*1024)
-	respond(body, "WEB_REQUEST_RESPONSE", uuid.New())
+	respond(CurrentLifetime(), body, "WEB_REQUEST_RESPONSE", uuid.New())
 	if len(stream.got) != 1 || stream.got[0].Type != "WEB_REQUEST_RESPONSE" || stream.got[0].JsonB64 != body {
 		t.Fatal("a reply that fits was changed")
 	}

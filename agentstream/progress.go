@@ -1,6 +1,7 @@
 package agentstream
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 
@@ -20,20 +21,21 @@ import (
 type progressTagger struct {
 	instructionTag string
 	enabled        bool
+	lt             *Lifetime // the stream that brought the instruction
 	n              atomic.Uint64
 }
 
-func newProgressTagger(instructionTag, payloadJsonB64 string) *progressTagger {
+func newProgressTagger(lt *Lifetime, instructionTag, payloadJsonB64 string) *progressTagger {
 	var payload struct {
 		ProgressTags bool `json:"progressTags"`
 	}
 	// A payload that does not decode as a JSON object means "no progress tags".
 	enabled := commons.JsonB64Decode(payloadJsonB64, &payload) == nil && payload.ProgressTags
-	return &progressTagger{instructionTag: instructionTag, enabled: enabled}
+	return &progressTagger{instructionTag: instructionTag, enabled: enabled, lt: lt}
 }
 
 // nextTag returns the tag for the next message. An empty tag makes
-// SendToServer pick a fresh UUID.
+// sendOnLifetime pick a fresh UUID.
 func (p *progressTagger) nextTag() string {
 	if !p.enabled {
 		return ""
@@ -43,17 +45,17 @@ func (p *progressTagger) nextTag() string {
 
 // send streams one progress or log message for the instruction.
 func (p *progressTagger) send(msgType, jsonB64 string) error {
-	return SendToServer(&l2sec.FromClusterAgent{Type: msgType, JsonB64: jsonB64, Tag: p.nextTag()})
+	return sendOnLifetime(context.Background(), p.lt.forReply(), &l2sec.FromClusterAgent{Type: msgType, JsonB64: jsonB64, Tag: p.nextTag()})
 }
 
 // streamingHandler adapts a handler from instructions.StreamingMap to the
 // plain handler shape, with a progress sender bound to this instruction.
-func streamingHandler(instruction *l2sec.ToClusterAgent) (func(string) (string, string, error), bool) {
+func streamingHandler(instruction *l2sec.ToClusterAgent, lt *Lifetime) (func(string) (string, string, error), bool) {
 	h, ok := instructions.StreamingMap[instruction.Type]
 	if !ok {
 		return nil, false
 	}
-	tagger := newProgressTagger(instruction.Tag, instruction.JsonB64)
+	tagger := newProgressTagger(lt, instruction.Tag, instruction.JsonB64)
 	return func(payload string) (string, string, error) {
 		return h(payload, tagger.send)
 	}, true

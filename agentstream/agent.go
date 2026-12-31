@@ -29,7 +29,8 @@ import (
 type streamManager struct {
 	client          l2sec.NodewardClient
 	conn            *grpc.ClientConn
-	clusterAgentTLS *TLSData
+	clusterAgentTLS *TLSData // behind tlsMu: the monitor writes, the reconnect goroutine reads
+	tlsMu           sync.Mutex
 	serverHost      string
 	k8s             *K8sClient
 
@@ -49,6 +50,15 @@ type streamManager struct {
 	// monitor uses it.
 	unsavedTLS *TLSData
 
+	// renewed tells the reconnect goroutine that clusterAgentTLS changed. The
+	// rest of this group belongs to that goroutine alone (streammove.go):
+	// streamTLS is the certificate that conn was dialled with, dialStream
+	// replaces ConnectToServer and moveTiming the waits in tests.
+	renewed    chan struct{}
+	streamTLS  *TLSData
+	dialStream func(ctx context.Context, tlsData *TLSData) (l2sec.NodewardClient, *grpc.ClientConn, error)
+	moveTiming *moveTiming
+
 	// handover decides when this agent steps aside for a newer pod of its
 	// Deployment (stepaside.go). Nil turns the handover off; tests leave it
 	// nil unless they test it.
@@ -57,8 +67,8 @@ type streamManager struct {
 
 const defaultHeartbeatInterval = 5 * time.Second
 
-// activeHeartbeats counts running heartbeat goroutines. There is at most one
-// per live stream.
+// activeHeartbeats counts running heartbeat goroutines, one for each stream
+// that runs. There are two while the stream moves to a renewed certificate.
 var activeHeartbeats atomic.Int32
 
 // Start brings up the agent's control link. The whole bootstrap (k8s client,
@@ -145,6 +155,8 @@ func bootstrap() *streamManager {
 		client:          first.client,
 		conn:            first.conn,
 		clusterAgentTLS: clusterAgentTLS,
+		streamTLS:       clusterAgentTLS,
+		renewed:         make(chan struct{}, 1),
 		serverHost:      runosConfig.Server,
 		k8s:             k8s,
 	}
@@ -277,7 +289,12 @@ func (sm *streamManager) runWithReconnect() {
 	d := reconnectDeps{
 		establish: sm.establishAndMaintainStream,
 		connect: func(ctx context.Context) (l2sec.NodewardClient, *grpc.ClientConn, error) {
-			return ConnectToServer(sm.clusterAgentTLS, sm.serverHost, ctx)
+			tlsData := sm.currentTLS()
+			client, conn, err := ConnectToServer(tlsData, sm.serverHost, ctx)
+			if err == nil {
+				sm.streamTLS = tlsData
+			}
+			return client, conn, err
 		},
 		sleep:   time.Sleep,
 		now:     time.Now,
@@ -362,25 +379,20 @@ func SetOnConnectCallback(callback func()) {
 }
 
 func (sm *streamManager) establishAndMaintainStream() error {
-	// Each stream gets its own context. Cancelling it on the way out stops
-	// this stream's heartbeat and ends a Recv still blocked on it, so a
-	// dropped stream leaves no goroutine behind (FPL315).
-	streamCtx, cancelStream := context.WithCancel(context.Background())
-	defer cancelStream()
-	stream, err := sm.client.ClusterAgentStream(streamCtx)
+	stream, err := sm.startStream(sm.client, false)
 	if err != nil {
-		return fmt.Errorf("failed to create stream: %w", err)
+		return err
 	}
-	if sm.handover != nil {
-		go sm.handover.watch(streamCtx, cancelStream)
-	}
-
-	return sm.runStream(streamCtx, stream, nil)
+	return sm.superviseStream(stream)
 }
 
-// runStream publishes stream as the one live Lifetime for its duration (L1
-// publication), runs its heartbeat and listen goroutines, and returns the
-// error produced once one of them ends that Lifetime (L5 invalidation).
+// runStream publishes lt as the current Lifetime (L1 publication), runs its
+// heartbeat and listen goroutines, and returns the error produced once one of
+// them ends that Lifetime (L5 invalidation).
+//
+// first, if non-nil, publishes lt later instead: it runs before the first
+// message of the stream is dispatched, and false ends the stream
+// (streammove.go).
 //
 // pauseCleanup, if non-nil, is received from right after that error is
 // known and before the deferred lt.pending drain below, so a test
@@ -388,9 +400,10 @@ func (sm *streamManager) establishAndMaintainStream() error {
 // while still observing that every Lifetime-gated behavior - SendToServer,
 // sendAndWait, a recheck permit - already reflects the ended stream, with
 // no dependency on this drain having run at all. nil in production.
-func (sm *streamManager) runStream(streamCtx context.Context, stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.ToClusterAgent], pauseCleanup <-chan struct{}) error {
-	lt := newLifetime(stream)
-	currentLifetime.Store(lt)
+func (sm *streamManager) runStream(streamCtx context.Context, lt *Lifetime, first func() bool, pauseCleanup <-chan struct{}) error {
+	if first == nil {
+		currentLifetime.Store(lt)
+	}
 
 	// Run onConnect callback once
 	if onConnectCallback != nil {
@@ -403,11 +416,11 @@ func (sm *streamManager) runStream(streamCtx context.Context, stream grpc.BidiSt
 	errChan := make(chan error, 2)
 
 	go func() {
-		errChan <- sm.listenForInstructions(stream, lt)
+		errChan <- sm.listenForInstructions(lt.stream, lt, first)
 	}()
 
 	go func() {
-		errChan <- sm.runHeartbeat(streamCtx, lt)
+		errChan <- sm.runHeartbeat(streamCtx, lt, first != nil)
 	}()
 
 	// Wait for any error
@@ -426,7 +439,7 @@ func (sm *streamManager) runStream(streamCtx context.Context, stream grpc.BidiSt
 	return err
 }
 
-func (sm *streamManager) listenForInstructions(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.ToClusterAgent], lt *Lifetime) error {
+func (sm *streamManager) listenForInstructions(stream grpc.BidiStreamingClient[l2sec.FromClusterAgent, l2sec.ToClusterAgent], lt *Lifetime, first func() bool) error {
 	for {
 		instruction, err := stream.Recv()
 		if err != nil {
@@ -443,20 +456,36 @@ func (sm *streamManager) listenForInstructions(stream grpc.BidiStreamingClient[l
 			return fmt.Errorf("error receiving instruction: %w", err)
 		}
 
+		if first != nil {
+			if !first() {
+				lt.end()
+				return fmt.Errorf("the first message came too late")
+			}
+			first = nil
+		}
+
 		// Process the instruction in a separate goroutine, inside a recover
 		// boundary so a panic in any handler can't crash the whole agent pod.
 		// lt is this stream's own Lifetime: a reply is dispatched only
 		// against the waiter map it was registered in (review finding
 		// 1403), never a different stream's.
-		go safeHandleInstruction(instruction, lt)
+		// It counts as work from here, so a move of the stream can not miss
+		// an instruction that has just arrived.
+		done := lt.work.start(instruction.Type)
+		go func() {
+			defer done()
+			safeHandleInstruction(instruction, lt)
+		}()
 	}
 }
 
 // runHeartbeat heartbeats on the stream it was started for until ctx ends or
 // three heartbeats in a row fail. It never sends on a later stream: every
 // send goes through sendOnLifetime with lt, bound to lt.stream, never to
-// whatever agentstream.CurrentLifetime() happens to be at send time.
-func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime) error {
+// whatever agentstream.CurrentLifetime() happens to be at send time. With now
+// the first heartbeat goes at once. A replaced stream sends none, because the
+// server does not answer it.
+func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime, now bool) error {
 	activeHeartbeats.Add(1)
 	defer activeHeartbeats.Add(-1)
 	interval := sm.heartbeatInterval
@@ -468,12 +497,19 @@ func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime) error {
 
 	consecutiveFailures := 0
 	maxConsecutiveFailures := 3
+	atOnce := make(chan struct{}, 1)
+	if now {
+		atOnce <- struct{}{}
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-atOnce:
 		case <-ticker.C:
+		}
+		if !lt.retired.Load() {
 			hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			// sendAndWait takes lt explicitly and sends through
 			// sendOnLifetime with it - this stream's own Lifetime, never
@@ -484,6 +520,9 @@ func (sm *streamManager) runHeartbeat(ctx context.Context, lt *Lifetime) error {
 			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if err != nil && lt.retired.Load() {
+				continue // the move ended this wait
 			}
 			if err != nil {
 				consecutiveFailures++
@@ -603,7 +642,7 @@ func safeHandleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 			}
 			log.Printf("Recovered from panic handling instruction (tag %s): %v\n%s", tag, r, string(debug.Stack()))
 			if tagID, err := validateUUID(tag); err == nil {
-				respondWithErr(fmt.Sprintf("internal error handling instruction: %v", r), tagID)
+				respondWithErr(lt, fmt.Sprintf("internal error handling instruction: %v", r), tagID)
 			}
 		}
 	}()
@@ -638,11 +677,11 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 
 	handler, exists := instructions.Map[instruction.Type]
 	if !exists {
-		handler, exists = streamingHandler(instruction)
+		handler, exists = streamingHandler(instruction, lt)
 	}
 	if !exists {
 		log.Printf("No handler found for message type: %s", instruction.Type)
-		respondWithErr(fmt.Sprintf("No handler found for message type: %s", instruction.Type), tagID)
+		respondWithErr(lt, fmt.Sprintf("No handler found for message type: %s", instruction.Type), tagID)
 		return
 	}
 
@@ -652,7 +691,7 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 
 	if err != nil {
 		log.Printf("Error processing %s in %dms: %s", instruction.Type, duration, logsafe.Error(err))
-		respondWithErr(fmt.Sprintf("Error processing %s: %v", instruction.Type, err), tagID)
+		respondWithErr(lt, fmt.Sprintf("Error processing %s: %v", instruction.Type, err), tagID)
 		return
 	}
 
@@ -661,10 +700,10 @@ func handleInstruction(instruction *l2sec.ToClusterAgent, lt *Lifetime) {
 	}
 
 	log.Printf("Processed %s in %dms", instruction.Type, duration)
-	respond(jsonB64, replyType, tagID)
+	respond(lt, jsonB64, replyType, tagID)
 }
 
-func respondWithErr(errMsg string, tagID uuid.UUID) {
+func respondWithErr(lt *Lifetime, errMsg string, tagID uuid.UUID) {
 	log.Printf("Responding with an error of %d bytes on tag %s", len(errMsg), tagID)
 	type errorResponse struct {
 		ErrMsg string `json:"errMsg"`
@@ -676,10 +715,10 @@ func respondWithErr(errMsg string, tagID uuid.UUID) {
 		log.Printf("Error encoding message: %v", err)
 	}
 
-	respond(jsonB64, "ERROR", tagID)
+	respond(lt, jsonB64, "ERROR", tagID)
 }
 
-func respond(jsonB64, replyType string, tagID uuid.UUID) {
+func respond(lt *Lifetime, jsonB64, replyType string, tagID uuid.UUID) {
 	response := &l2sec.FromClusterAgent{
 		JsonB64: jsonB64,
 		Type:    replyType,
@@ -687,11 +726,11 @@ func respond(jsonB64, replyType string, tagID uuid.UUID) {
 	}
 	// One large reply fails its own request and not the stream.
 	if size := proto.Size(response); size > commons.MaxReplyBytes && replyType != "ERROR" {
-		respondWithErr((&commons.ReplyTooLargeError{Size: size, Type: replyType}).Error(), tagID)
+		respondWithErr(lt, (&commons.ReplyTooLargeError{Size: size, Type: replyType}).Error(), tagID)
 		return
 	}
 
-	err := SendToServer(response)
+	err := sendOnLifetime(context.Background(), lt.forReply(), response)
 	if err != nil {
 		log.Printf("Error sending response: %v", err)
 	}
@@ -728,6 +767,7 @@ func sendAndWaitOnCurrent(ctx context.Context, msg *l2sec.FromClusterAgent) (*l2
 	if !lt.Live() {
 		return nil, nil, fmt.Errorf("stream not initialized")
 	}
+	defer lt.work.start(msg.Type)()
 	return sendAndWait(ctx, lt, sendOnLifetime, msg)
 }
 
@@ -745,6 +785,11 @@ func sendAndWait(ctx context.Context, lt *Lifetime, send func(context.Context, *
 	responseChan := make(chan *l2sec.ToClusterAgent, 1)
 	lt.pending.Store(tagID.String(), responseChan)
 	defer lt.pending.Delete(tagID.String())
+	// retire sets this before it drains the waiters, so a waiter is either
+	// drained or refused here.
+	if lt.retired.Load() {
+		return nil, nil, fmt.Errorf("the control stream was replaced before this request was sent")
+	}
 
 	// Review finding 1077: gRPC flow control can stall stream.Send past any
 	// caller deadline (RequestStageRecheck's five-second ceiling included). Run

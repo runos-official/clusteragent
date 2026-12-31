@@ -196,9 +196,9 @@ func (sm *streamManager) checkAndRenew() error {
 	}
 
 	// Always log cert status on each daily check
-	LogCertStatus(sm.clusterAgentTLS)
+	LogCertStatus(sm.currentTLS())
 
-	expiry, err := ParseCertExpiry(sm.clusterAgentTLS)
+	expiry, err := ParseCertExpiry(sm.currentTLS())
 	if err != nil {
 		log.Printf("Cert monitor: failed to parse certificate: %v", err)
 		return nil
@@ -243,15 +243,16 @@ func (sm *streamManager) renewCert() error {
 		log.Println("Cert monitor: requesting new certificate from Nodeward...")
 		// A fresh key stays in this pod; only its CSR goes to nodeward. The
 		// current key signs the proof. Old credentials stay until this succeeds.
-		newTLS, err = requestRenewedCertificate(ctx, client, sm.clusterAgentTLS)
+		newTLS, err = requestRenewedCertificate(ctx, client, sm.currentTLS())
 		if err != nil {
 			return fmt.Errorf("RegenerateCertificate RPC failed: %w", err)
 		}
 		sm.unsavedTLS = newTLS
 
-		// The old certificate ends soon, so the next connection uses the new
-		// one, also when the Secret can not be written now.
-		sm.clusterAgentTLS = newTLS
+		// The old certificate ends soon, so the open stream and the next
+		// connection use the new one, also when the Secret can not be written
+		// now.
+		sm.useRenewedTLS(newTLS)
 	}
 
 	// Update the Kubernetes secret
@@ -268,7 +269,7 @@ func (sm *streamManager) renewCert() error {
 }
 
 func (sm *streamManager) dialForRenewal(ctx context.Context) (l2sec.NodewardClient, func(), error) {
-	client, conn, err := ConnectToServer(sm.clusterAgentTLS, sm.serverHost, ctx)
+	client, conn, err := ConnectToServer(sm.currentTLS(), sm.serverHost, ctx)
 	if err != nil {
 		return nil, nil, err
 	}

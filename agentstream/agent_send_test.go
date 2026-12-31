@@ -257,7 +257,7 @@ func TestSendOnStream_SerializesConcurrentSends(t *testing.T) {
 func TestListenForInstructions_EndsLifetimeAtDetection(t *testing.T) {
 	lt := newLifetime(&fakeBidiStream{})
 	sm := &streamManager{}
-	if err := sm.listenForInstructions(&fakeBidiStream{}, lt); err == nil {
+	if err := sm.listenForInstructions(&fakeBidiStream{}, lt, nil); err == nil {
 		t.Fatal("expected an error once Recv() fails")
 	}
 	if lt.Live() {
@@ -276,7 +276,7 @@ func TestRunHeartbeat_EndsLifetimeAtDetection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	err := sm.runHeartbeat(ctx, lt)
+	err := sm.runHeartbeat(ctx, lt, false)
 	if err == nil {
 		t.Fatal("expected an error after three consecutive heartbeat failures")
 	}
@@ -329,7 +329,7 @@ func TestRunHeartbeat_EndsLifetimeBeforeTerminalFailureLog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- sm.runHeartbeat(ctx, lt) }()
+	go func() { done <- sm.runHeartbeat(ctx, lt, false) }()
 
 	select {
 	case <-triggered:
