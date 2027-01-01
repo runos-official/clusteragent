@@ -20,6 +20,11 @@ missing). `## Unreleased` is not a section that the release can cut.
   old certificate until something else ended it.
   A move that waits says why in the log after 10 minutes and then each hour.
 
+## v1.4.4-rc.1
+
+This hidden release candidate is for final verification. It has the same cluster
+agent code as v1.4.4.
+
 ## v1.4.3
 
 ### Changed
