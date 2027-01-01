@@ -104,6 +104,8 @@ func (ca *mintCA) issue(t *testing.T, pub crypto.PublicKey, o leafOpts) []byte {
 		NotAfter:     o.notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
 		ExtKeyUsage:  eku,
+
+		ExtraExtensions: agentType(2),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, pub, ca.key)
 	if err != nil {

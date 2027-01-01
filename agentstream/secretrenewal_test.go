@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -45,6 +46,8 @@ func agentTLS(t *testing.T, ca *mintCA, age time.Duration, change ...func(*x509.
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+
+		ExtraExtensions: agentType(2),
 	}
 	for _, f := range change {
 		f(leaf)
@@ -62,6 +65,11 @@ func agentTLS(t *testing.T, ca *mintCA, age time.Duration, change ...func(*x509.
 		TLSKey:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
 		CACert:  ca.pem,
 	}
+}
+
+// agentType is the extension with the kind of an agent: 1 node, 2 cluster, 3 server.
+func agentType(kind byte) []pkix.Extension {
+	return []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1, 2}, Value: []byte{kind}}}
 }
 
 func agentSecret(d *TLSData) *corev1.Secret {

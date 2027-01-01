@@ -32,8 +32,11 @@ func TestOnlyACertificateThatFollowsThePresentOneIsTaken(t *testing.T) {
 		{"newer", good, ""},
 		{"older", agentTLS(t, ca, 2*time.Hour), "not newer"},
 		{"as old", agentTLS(t, ca, 0, func(c *x509.Certificate) { c.NotBefore = held.issued() }), "not newer"},
-		{"expired", agentTLS(t, ca, time.Minute, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-time.Second) }), "not valid now"},
-		{"not valid yet", agentTLS(t, ca, -time.Hour), "not valid now"},
+		{"expired", agentTLS(t, ca, time.Minute, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-time.Second) }), "expired"},
+		// As checkMintedCertificate: a pod whose clock is behind takes it.
+		{"not valid yet", agentTLS(t, ca, -time.Hour), ""},
+		{"of a node agent", agentTLS(t, ca, time.Minute, func(c *x509.Certificate) { c.ExtraExtensions = agentType(1) }), "not for a cluster agent"},
+		{"without a type", agentTLS(t, ca, time.Minute, func(c *x509.Certificate) { c.ExtraExtensions = nil }), "not for a cluster agent"},
 		{"another CA, which is beside it", agentTLS(t, foreign, time.Minute), "did not sign"},
 		{"the key of another certificate", &TLSData{TLSCert: good.TLSCert, TLSKey: held.TLSKey, CACert: ca.pem}, "key does not fit"},
 		{"no key", &TLSData{TLSCert: good.TLSCert, CACert: ca.pem}, "key does not fit"},
@@ -246,11 +249,14 @@ func TestANewerForeignCertificateIsNeitherTakenNorOverwritten(t *testing.T) {
 	}
 }
 
-// A Secret without a certificate that can be read takes the renewed one, as before.
+// A Secret that no pod can load takes the renewed one, as before: the next start of a
+// pod would end on it. That is so also for a newer certificate with a wrong key.
 func TestAnUnusableSecretIsWrittenOver(t *testing.T) {
 	ca := newMintCA(t)
 	own := agentTLS(t, ca, time.Hour)
-	for _, there := range []*TLSData{{}, {TLSCert: []byte("x"), TLSKey: []byte("y")}, {TLSCert: own.TLSCert, TLSKey: []byte("y")}} {
+	newer := agentTLS(t, ca, time.Minute)
+	for _, there := range []*TLSData{{}, {TLSCert: []byte("x"), TLSKey: []byte("y")}, {TLSCert: own.TLSCert, TLSKey: []byte("y")},
+		{TLSCert: newer.TLSCert, TLSKey: own.TLSKey, CACert: ca.pem}} {
 		sm, _, clientset := podWith(t, ca, own, there)
 		sm.unsavedTLS = own
 		if err := sm.storeRenewed(context.Background()); err != nil {

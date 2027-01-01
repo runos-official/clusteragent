@@ -102,8 +102,8 @@ func (c *K8sClient) GetClusterAgentTLS(ctx context.Context) (*TLSData, error) {
 
 // SetClusterAgentTLS writes tlsData to the cluster-agent-tls Secret, and creates it
 // when it is not there. It writes only over an older certificate, or over content
-// that holds none: another agent pod can have renewed too. kept is the certificate
-// that stayed in the Secret instead, or nil.
+// that no pod can load: another agent pod can have renewed too. kept is the
+// certificate that stayed in the Secret instead, or nil.
 func (c *K8sClient) SetClusterAgentTLS(ctx context.Context, tlsData *TLSData) (kept *TLSData, err error) {
 	for range 3 {
 		kept, err = c.setClusterAgentTLSOnce(ctx, tlsData)
@@ -141,7 +141,7 @@ func (c *K8sClient) setClusterAgentTLSOnce(ctx context.Context, tlsData *TLSData
 		return nil, err
 	}
 	there := &TLSData{TLSCert: secret.Data["tls.crt"], TLSKey: secret.Data["tls.key"], CACert: secret.Data["ca.crt"]}
-	if !sameCert(there, tlsData) && !there.issued().Before(tlsData.issued()) {
+	if validateTLSData(there) == nil && !sameCert(there, tlsData) && !there.issued().Before(tlsData.issued()) {
 		return there, nil
 	}
 	// The resourceVersion of the read goes with the write, so a write of

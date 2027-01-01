@@ -33,6 +33,22 @@ const (
 	certLookTimeout = 5 * time.Second
 )
 
+// Nodeward writes the kind of an agent into its certificate (uc/cert/version.go).
+// Nothing else tells the certificates of one account apart: a node agent has the
+// same subject and the same DNS names.
+var certTypeOID = append(slices.Clone(runosOIDArc), 1, 2)
+
+const certTypeClusterAgent = 2
+
+func isClusterAgent(cert *x509.Certificate) bool {
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(certTypeOID) {
+			return bytes.Equal(ext.Value, []byte{certTypeClusterAgent})
+		}
+	}
+	return false
+}
+
 // leaf is the certificate that d presents, or nil when there is none to read.
 func (d *TLSData) leaf() *x509.Certificate {
 	if d == nil {
@@ -89,8 +105,11 @@ func checkNewer(found, held *TLSData, now time.Time) error {
 	if !cert.NotBefore.After(present.NotBefore) {
 		return errors.New("it is not newer than the present one")
 	}
-	if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
-		return errors.New("it is not valid now")
+	if !now.Before(cert.NotAfter) {
+		return errors.New("it is expired")
+	}
+	if !isClusterAgent(cert) {
+		return errors.New("it is not for a cluster agent")
 	}
 	if _, err := tls.X509KeyPair(found.TLSCert, found.TLSKey); err != nil {
 		return errors.New("its key does not fit")
@@ -105,9 +124,15 @@ func checkNewer(found, held *TLSData, now time.Time) error {
 	if !roots.AppendCertsFromPEM(held.CACert) {
 		return errors.New("this pod holds no CA to check it")
 	}
+	// As in checkMintedCertificate: a local clock behind the one of Nodeward must
+	// not refuse a fresh certificate.
+	at := now
+	if at.Before(cert.NotBefore) {
+		at = cert.NotBefore
+	}
 	if _, err := cert.Verify(x509.VerifyOptions{
 		Roots:       roots,
-		CurrentTime: now,
+		CurrentTime: at,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}); err != nil {
 		return errors.New("the CA of this pod did not sign it for a client")
