@@ -27,10 +27,14 @@ missing). `## Unreleased` is not a section that the release can cut.
 - The agent does not write over a newer certificate in that Secret. A pod that was
   replaced or that stops still stores a certificate that only it has.
 
-## v1.4.4-rc.1
+## v1.4.4-rc.2
 
 This hidden release candidate is for final verification. It has the same cluster
 agent code as v1.4.4.
+
+## v1.4.4-rc.1
+
+This hidden release candidate was for verification. v1.4.4 has more changes than it.
 
 ## v1.4.3
 
