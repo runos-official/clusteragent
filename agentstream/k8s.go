@@ -100,47 +100,55 @@ func (c *K8sClient) GetClusterAgentTLS(ctx context.Context) (*TLSData, error) {
 	return tlsData, nil
 }
 
-// SetClusterAgentTLS creates or updates the cluster-agent-tls Secret with the provided TLS data
-func (c *K8sClient) SetClusterAgentTLS(ctx context.Context, tlsData *TLSData) error {
-	// Check if secret already exists
-	exists, err := c.ClusterAgentTLSExists(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to check if Secret %s exists: %w", ClusterAgentTLSSecret, err)
+// SetClusterAgentTLS writes tlsData to the cluster-agent-tls Secret, and creates it
+// when it is not there. It writes only over an older certificate, or over content
+// that holds none: another agent pod can have renewed too. kept is the certificate
+// that stayed in the Secret instead, or nil.
+func (c *K8sClient) SetClusterAgentTLS(ctx context.Context, tlsData *TLSData) (kept *TLSData, err error) {
+	for range 3 {
+		kept, err = c.setClusterAgentTLSOnce(ctx, tlsData)
+		// Another pod wrote between the read and the write: look again.
+		if !errors.IsConflict(err) && !errors.IsAlreadyExists(err) {
+			break
+		}
 	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to write Secret %s: %w", ClusterAgentTLSSecret, err)
+	}
+	if kept == nil {
+		log.Println("Successfully set cluster agent TLS credentials")
+	}
+	return kept, nil
+}
 
-	// Create data map for secret
+func (c *K8sClient) setClusterAgentTLSOnce(ctx context.Context, tlsData *TLSData) (kept *TLSData, err error) {
+	secrets := c.clientset.CoreV1().Secrets(Namespace)
 	data := map[string][]byte{
 		"tls.crt": tlsData.TLSCert,
 		"tls.key": tlsData.TLSKey,
 		"ca.crt":  tlsData.CACert,
 	}
-
-	// Create secret object
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ClusterAgentTLSSecret,
-			Namespace: Namespace,
-		},
-		Type: corev1.SecretTypeTLS,
-		Data: data,
+	secret, err := secrets.Get(ctx, ClusterAgentTLSSecret, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: ClusterAgentTLSSecret, Namespace: Namespace},
+			Type:       corev1.SecretTypeTLS,
+			Data:       data,
+		}, metav1.CreateOptions{})
+		return nil, err
 	}
-
-	// Create or update secret
-	if exists {
-		_, err = c.clientset.CoreV1().Secrets(Namespace).Update(ctx, secret, metav1.UpdateOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to update Secret %s: %w", ClusterAgentTLSSecret, err)
-		}
-	} else {
-		_, err = c.clientset.CoreV1().Secrets(Namespace).Create(ctx, secret, metav1.CreateOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to create Secret %s: %w", ClusterAgentTLSSecret, err)
-		}
+	if err != nil {
+		return nil, err
 	}
-
-	log.Println("Successfully set cluster agent TLS credentials")
-
-	return nil
+	there := &TLSData{TLSCert: secret.Data["tls.crt"], TLSKey: secret.Data["tls.key"], CACert: secret.Data["ca.crt"]}
+	if !sameCert(there, tlsData) && !there.issued().Before(tlsData.issued()) {
+		return there, nil
+	}
+	// The resourceVersion of the read goes with the write, so a write of
+	// another pod in between makes this one fail.
+	secret.Data = data
+	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	return nil, err
 }
 
 // ClusterAgentTLSExists checks if the cluster-agent-tls Secret exists

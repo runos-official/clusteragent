@@ -114,7 +114,7 @@ func newMoveRig(t *testing.T, next *hubStream) *moveRig {
 	t.Helper()
 	resetHandoverState(t)
 	r := &moveRig{old: newHubStream(true), next: next, ended: make(chan error, 1)}
-	before := &TLSData{}
+	before := &TLSData{TLSCert: []byte("before")}
 	r.sm = &streamManager{
 		client: hubClient{stream: r.old}, clusterAgentTLS: before, streamTLS: before,
 		renewed: make(chan struct{}, 1), heartbeatInterval: 10 * time.Millisecond,

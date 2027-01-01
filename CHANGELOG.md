@@ -19,6 +19,13 @@ missing). `## Unreleased` is not a section that the release can cut.
   certificate does not cost the connection. Before, the open stream stayed on the
   old certificate until something else ended it.
   A move that waits says why in the log after 10 minutes and then each hour.
+- The agent uses the newest certificate of its cluster, also when another agent pod
+  renewed it during an update. It looks into the Secret `cluster-agent-tls` before
+  each connection and before each renewal, and each minute in the first 10 minutes
+  after its start. It takes only a newer certificate for the same agent that is valid
+  and that its present CA signed.
+- The agent does not write over a newer certificate in that Secret. A pod that was
+  replaced or that stops still stores a certificate that only it has.
 
 ## v1.4.4-rc.1
 

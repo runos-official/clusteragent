@@ -20,6 +20,11 @@ const (
 	// example "90s". An invalid value falls back to the default.
 	drainTimeoutEnv = "CLUSTER_AGENT_DRAIN_TIMEOUT"
 
+	// finishRenewalTimeout bounds the wait for a certificate renewal that is not
+	// stored yet. It comes after the drain, and both must fit into the
+	// Deployment's termination grace period (37 minutes).
+	finishRenewalTimeout = 90 * time.Second
+
 	// drainProgressEvery is how often a draining agent logs the work it waits for.
 	drainProgressEvery = 30 * time.Second
 

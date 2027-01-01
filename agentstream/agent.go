@@ -6,6 +6,7 @@ package agentstream
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ import (
 type streamManager struct {
 	client          l2sec.NodewardClient
 	conn            *grpc.ClientConn
-	clusterAgentTLS *TLSData // behind tlsMu: the monitor writes, the reconnect goroutine reads
+	clusterAgentTLS *TLSData // behind tlsMu: the monitor and the looks into the Secret write it
 	tlsMu           sync.Mutex
 	serverHost      string
 	k8s             *K8sClient
@@ -46,9 +47,18 @@ type streamManager struct {
 	dialRenewal func(ctx context.Context) (l2sec.NodewardClient, func(), error)
 
 	// unsavedTLS is a renewed certificate that is not in the Secret yet. The
-	// next try stores it and asks for no other one. Only the certificate
-	// monitor uses it.
+	// next try stores it and asks for no other one. Behind tlsMu.
 	unsavedTLS *TLSData
+
+	// renewMu is held while a renewal runs, so the end of the process can wait
+	// for it (FinishRenewal).
+	renewMu sync.Mutex
+
+	// replacedCerts are the certificates that this pod had before, and
+	// lastRefusal is the last log line about one it did not take. Both behind
+	// tlsMu (newestcert.go).
+	replacedCerts map[[sha256.Size]byte]bool
+	lastRefusal   string
 
 	// renewed tells the reconnect goroutine that clusterAgentTLS changed. The
 	// rest of this group belongs to that goroutine alone (streammove.go):
@@ -83,6 +93,12 @@ func Start() {
 
 	// Start daily certificate monitoring and auto-renewal
 	go sm.startCertMonitor()
+	go func() {
+		ticker := time.NewTicker(certLookEvery)
+		defer ticker.Stop()
+		sm.lookAfterStart(context.Background(), ticker.C)
+	}()
+	runningManager <- sm
 
 	// Start the main stream loop with reconnection logic
 	sm.runWithReconnect()
@@ -131,15 +147,18 @@ func bootstrap() *streamManager {
 
 	// Step 4: initial connection. Nodeward may still be warming up or DNS may
 	// not resolve yet; both are retryable.
-	type connected struct {
-		client l2sec.NodewardClient
-		conn   *grpc.ClientConn
+	sm := &streamManager{
+		clusterAgentTLS: clusterAgentTLS,
+		renewed:         make(chan struct{}, 1),
+		serverHost:      runosConfig.Server,
+		k8s:             k8s,
 	}
-	first := retryStep("connect to Nodeward", func() (connected, error) {
+	retryStepVoid("connect to Nodeward", func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), bootstrapConnectTimeout)
 		defer cancel()
-		c, conn, err := ConnectToServer(clusterAgentTLS, runosConfig.Server, ctx)
-		return connected{client: c, conn: conn}, err
+		var err error
+		sm.client, sm.conn, err = sm.connect(ctx)
+		return err
 	})
 
 	if usedNodeAgentCredentials {
@@ -151,15 +170,26 @@ func bootstrap() *streamManager {
 		cancel()
 	}
 
-	return &streamManager{
-		client:          first.client,
-		conn:            first.conn,
-		clusterAgentTLS: clusterAgentTLS,
-		streamTLS:       clusterAgentTLS,
-		renewed:         make(chan struct{}, 1),
-		serverHost:      runosConfig.Server,
-		k8s:             k8s,
+	return sm
+}
+
+// connect dials with the newest certificate of the cluster. Only bootstrap and the
+// reconnect goroutine call it.
+func (sm *streamManager) connect(ctx context.Context) (l2sec.NodewardClient, *grpc.ClientConn, error) {
+	sm.lookForNewer()
+	tlsData := sm.currentTLS()
+	client, conn, err := sm.dial(ctx, tlsData)
+	if err == nil {
+		sm.streamTLS = tlsData
 	}
+	return client, conn, err
+}
+
+func (sm *streamManager) dial(ctx context.Context, tlsData *TLSData) (l2sec.NodewardClient, *grpc.ClientConn, error) {
+	if sm.dialStream != nil {
+		return sm.dialStream(ctx, tlsData)
+	}
+	return ConnectToServer(tlsData, sm.serverHost, ctx)
 }
 
 // errNotReadyYet marks a dependency that exists but is not yet fully populated
@@ -219,7 +249,9 @@ func bootstrapTLS(k8s *K8sClient, server string) (*TLSData, bool) {
 	retryStepVoid("write cluster-agent-tls secret", func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), bootstrapStepTimeout)
 		defer cancel()
-		return k8s.SetClusterAgentTLS(ctx, clusterAgentTLS)
+		// A newer one of another pod stays there; the connect below takes it.
+		_, err := k8s.SetClusterAgentTLS(ctx, clusterAgentTLS)
+		return err
 	})
 	return clusterAgentTLS, true
 }
@@ -288,17 +320,10 @@ func retryStepVoid(name string, op func() error) {
 func (sm *streamManager) runWithReconnect() {
 	d := reconnectDeps{
 		establish: sm.establishAndMaintainStream,
-		connect: func(ctx context.Context) (l2sec.NodewardClient, *grpc.ClientConn, error) {
-			tlsData := sm.currentTLS()
-			client, conn, err := ConnectToServer(tlsData, sm.serverHost, ctx)
-			if err == nil {
-				sm.streamTLS = tlsData
-			}
-			return client, conn, err
-		},
-		sleep:   time.Sleep,
-		now:     time.Now,
-		backoff: newReconnectBackoff(nil),
+		connect:   sm.connect,
+		sleep:     time.Sleep,
+		now:       time.Now,
+		backoff:   newReconnectBackoff(nil),
 	}
 	if sm.handover != nil {
 		d.stepAside = sm.handover.stepAsideAfter

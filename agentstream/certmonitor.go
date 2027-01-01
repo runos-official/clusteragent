@@ -101,7 +101,7 @@ func (sm *streamManager) monitorCert(ctx context.Context, daily <-chan time.Time
 			return
 		}
 		wait := renewalRetryWait(tries)
-		if sm.unsavedTLS != nil {
+		if sm.unsaved() != nil {
 			// Only this pod has the new certificate, and a restart would lose it.
 			// The write asks nobody but the API server of the cluster.
 			wait = time.Minute - fullJitter(30*time.Second, nil)
@@ -124,7 +124,9 @@ func (sm *streamManager) monitorCert(ctx context.Context, daily <-chan time.Time
 				plan(sm.checkAndRenew())
 			}
 		case <-again:
-			if Displaced() {
+			// Only this pod has a renewed certificate that is not stored yet, so
+			// it stores that one also after it stepped aside.
+			if Displaced() && sm.unsaved() == nil {
 				log.Println("Cert monitor: this pod stepped aside for a newer agent pod; not trying the renewal again")
 				again, tries = nil, 0
 				continue
@@ -224,15 +226,24 @@ func (sm *streamManager) checkAndRenew() error {
 }
 
 func (sm *streamManager) renewCert() error {
+	sm.renewMu.Lock()
+	defer sm.renewMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
 	defer cancel()
 
-	newTLS := sm.unsavedTLS
-	if newTLS == nil {
+	if sm.unsaved() == nil {
+		if sm.lookForNewer() {
+			log.Println("Cert monitor: no renewal, because the Secret had a newer certificate")
+			return nil
+		}
+
 		// Connect using current credentials to request renewal
+		presented := sm.currentTLS()
 		dial := sm.dialRenewal
 		if dial == nil {
-			dial = sm.dialForRenewal
+			dial = func(ctx context.Context) (l2sec.NodewardClient, func(), error) {
+				return sm.dialForRenewal(ctx, presented)
+			}
 		}
 		client, closeConn, err := dial(ctx)
 		if err != nil {
@@ -243,11 +254,11 @@ func (sm *streamManager) renewCert() error {
 		log.Println("Cert monitor: requesting new certificate from Nodeward...")
 		// A fresh key stays in this pod; only its CSR goes to nodeward. The
 		// current key signs the proof. Old credentials stay until this succeeds.
-		newTLS, err = requestRenewedCertificate(ctx, client, sm.currentTLS())
+		newTLS, err := requestRenewedCertificate(ctx, client, presented)
 		if err != nil {
 			return fmt.Errorf("RegenerateCertificate RPC failed: %w", err)
 		}
-		sm.unsavedTLS = newTLS
+		sm.setUnsaved(newTLS)
 
 		// The old certificate ends soon, so the open stream and the next
 		// connection use the new one, also when the Secret can not be written
@@ -255,21 +266,18 @@ func (sm *streamManager) renewCert() error {
 		sm.useRenewedTLS(newTLS)
 	}
 
-	// Update the Kubernetes secret
-	if err := sm.k8s.SetClusterAgentTLS(ctx, newTLS); err != nil {
-		// %v: a refusal of the API server is not a refusal of Nodeward.
-		return fmt.Errorf("failed to update cluster-agent-tls secret: %v", err)
+	if err := sm.storeRenewed(ctx); err != nil {
+		return err
 	}
-	sm.unsavedTLS = nil
 
 	log.Println("Cert monitor: certificate renewed successfully")
-	LogCertStatus(newTLS)
+	LogCertStatus(sm.currentTLS())
 
 	return nil
 }
 
-func (sm *streamManager) dialForRenewal(ctx context.Context) (l2sec.NodewardClient, func(), error) {
-	client, conn, err := ConnectToServer(sm.currentTLS(), sm.serverHost, ctx)
+func (sm *streamManager) dialForRenewal(ctx context.Context, presented *TLSData) (l2sec.NodewardClient, func(), error) {
+	client, conn, err := ConnectToServer(presented, sm.serverHost, ctx)
 	if err != nil {
 		return nil, nil, err
 	}

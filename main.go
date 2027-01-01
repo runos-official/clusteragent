@@ -134,6 +134,7 @@ func main() {
 	timeout := drainTimeout()
 	log.Printf("Received %s: draining for up to %s", sig, timeout)
 	shutdown(drainWithProgress, datastore.FailNonTerminalBuildKitJobs, timeout)
+	agentstream.FinishRenewal(finishRenewalTimeout)
 }
 
 // waitUntilAlone blocks until no other agent pod runs, or until aloneMaxWait

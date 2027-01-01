@@ -91,12 +91,12 @@ func (sm *streamManager) currentTLS() *TLSData {
 // reconnect goroutine to move the open stream to it.
 func (sm *streamManager) useRenewedTLS(tlsData *TLSData) {
 	sm.tlsMu.Lock()
-	sm.clusterAgentTLS = tlsData
-	sm.tlsMu.Unlock()
-	select {
-	case sm.renewed <- struct{}{}:
-	default: // a signal waits already, or a test runs no stream
+	// A look can have taken a newer one while the renewal ran.
+	if !sm.clusterAgentTLS.issued().After(tlsData.issued()) {
+		sm.setTLS(tlsData)
 	}
+	sm.tlsMu.Unlock()
+	sm.moveSoon()
 }
 
 // The states of a stream that must prove itself first.
@@ -166,7 +166,7 @@ func (s *controlStream) takeOver() bool {
 // stream that is not the current one starts nothing, whatever its reason.
 func (sm *streamManager) superviseStream(cur *controlStream) error {
 	var due <-chan time.Time
-	if sm.streamTLS != sm.currentTLS() {
+	if !sameCert(sm.streamTLS, sm.currentTLS()) {
 		due = time.After(fullJitter(sm.moveTimes().spread, nil))
 	}
 	refusals := 0
@@ -192,15 +192,15 @@ func (sm *streamManager) superviseStream(cur *controlStream) error {
 			due = time.After(fullJitter(sm.moveTimes().spread, nil))
 		case <-due:
 			due = nil
-			tlsData := sm.currentTLS()
-			if sm.streamTLS == tlsData {
+			if sameCert(sm.streamTLS, sm.currentTLS()) {
 				continue // a normal reconnect took the new certificate already
 			}
 			if why := sm.mayNotMove(cur); why != "" {
 				held(why)
 				continue
 			}
-			next, why, err := sm.moveStream(cur, tlsData)
+			sm.lookForNewer()
+			next, why, err := sm.moveStream(cur, sm.currentTLS())
 			switch {
 			case next != nil:
 				cur, refusals, heldSince = next, 0, time.Time{}
@@ -257,13 +257,7 @@ func (sm *streamManager) moveStream(cur *controlStream, tlsData *TLSData) (next 
 	// The end of cur ends the dial, so the normal reconnect does not wait.
 	dialCtx, cancelDial := context.WithTimeout(cur.ctx, bootstrapConnectTimeout)
 	defer cancelDial()
-	dial := sm.dialStream
-	if dial == nil {
-		dial = func(ctx context.Context, tlsData *TLSData) (l2sec.NodewardClient, *grpc.ClientConn, error) {
-			return ConnectToServer(tlsData, sm.serverHost, ctx)
-		}
-	}
-	client, conn, err := dial(dialCtx, tlsData)
+	client, conn, err := sm.dial(dialCtx, tlsData)
 	if err != nil {
 		return nil, "", err
 	}
